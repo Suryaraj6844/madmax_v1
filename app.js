@@ -233,6 +233,8 @@
       img.src = poster;
       if (img.complete) reveal();
       posterWrap.appendChild(img);
+    } else {
+      posterWrap.classList.add('poster-missing');
     }
 
     const topBadges = document.createElement('div');
@@ -250,12 +252,12 @@
       topBadges.appendChild(scoreBadge);
     }
 
-    if (seasonCount > 1 && !options.directWatchEp && !options.badgeEpLabel) {
+    if ((seasonCount > 1 || (group && anime.format !== 'MOVIE')) && !options.directWatchEp && !options.badgeEpLabel) {
       const sBadge = document.createElement('span');
       sBadge.className = 'card-badge badge-season';
-      sBadge.textContent = `${seasonCount} Seasons`;
+      sBadge.textContent = `${seasonCount} Season${seasonCount === 1 ? '' : 's'}`;
       topBadges.appendChild(sBadge);
-    } else if (anime.format) {
+    } else if (anime.format && !options.badgeEpLabel) {
       const fmtBadge = document.createElement('span');
       fmtBadge.className = 'card-badge badge-format';
       fmtBadge.textContent = API.formatMediaType(anime.format);
@@ -312,6 +314,7 @@
         }
         bmBtn.classList.toggle('saved', res.added);
         bmBtn.title = res.added ? 'Remove from Watchlist' : 'Add to Watchlist';
+        bmBtn.setAttribute('aria-label', bmBtn.title);
         bmBtn.innerHTML = res.added
           ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>'
           : '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>';
@@ -552,7 +555,6 @@
     const anime = state.heroSlides[state.heroIndex] || state.heroSlides[0];
     const title = API.getTitle(anime);
     const hasBanner = Boolean(anime.bannerImage);
-    const artUrl = anime.bannerImage || anime.coverImage?.extraLarge || anime.coverImage?.large || '';
     const posterUrl = anime.coverImage?.extraLarge || anime.coverImage?.large || anime.coverImage?.medium || '';
     const coverColor = anime.coverImage?.color || '';
     const inWatchlist = Storage.isInWatchlist(anime.id);
@@ -570,7 +572,7 @@
 
     const bg = document.createElement('div');
     bg.className = `hero-backdrop${hasBanner ? '' : ' poster-fallback'}`;
-    if (artUrl) bg.style.backgroundImage = `url("${artUrl}")`;
+    if (hasBanner) bg.style.backgroundImage = `url("${anime.bannerImage}")`;
 
     const scrim = document.createElement('div');
     scrim.className = 'hero-scrim';
@@ -583,7 +585,7 @@
 
     const rankBadge = document.createElement('div');
     rankBadge.className = 'hero-rank-badge';
-    rankBadge.textContent = `#${state.heroIndex + 1} Trending Spotlight`;
+    rankBadge.textContent = `Trending spotlight  /  ${String(state.heroIndex + 1).padStart(2, '0')}`;
 
     const h1 = document.createElement('h1');
     h1.className = 'hero-title';
@@ -667,7 +669,7 @@
     box.append(rankBadge, h1, metaRow, genresWrap, desc, actions);
     content.appendChild(box);
 
-    if (posterUrl) {
+    if (!hasBanner && posterUrl) {
       const artCard = document.createElement('aside');
       artCard.className = 'hero-art-card';
       artCard.setAttribute('aria-hidden', 'true');
@@ -681,21 +683,7 @@
       artImg.loading = 'eager';
       artImg.decoding = 'async';
 
-      const artBadge = document.createElement('span');
-      artBadge.className = 'hero-art-badge';
-      artBadge.textContent = 'Featured';
-
-      const artCaption = document.createElement('div');
-      artCaption.className = 'hero-art-caption';
-      const artKind = document.createElement('span');
-      artKind.className = 'hero-art-kind';
-      artKind.textContent = [API.formatMediaType(anime.format), anime.seasonYear].filter(Boolean).join(' · ');
-      const artScore = document.createElement('span');
-      artScore.className = 'hero-art-score';
-      artScore.textContent = anime.averageScore ? `★ ${(anime.averageScore / 10).toFixed(1)}` : 'AniList';
-      artCaption.append(artKind, artScore);
-
-      artFrame.append(artImg, artBadge, artCaption);
+      artFrame.appendChild(artImg);
       artCard.appendChild(artFrame);
       content.appendChild(artCard);
     } else {
@@ -723,6 +711,7 @@
       const dot = document.createElement('button');
       dot.type = 'button';
       dot.className = `hero-dot${idx === state.heroIndex ? ' active' : ''}`;
+      dot.setAttribute('aria-current', String(idx === state.heroIndex));
       dot.setAttribute('aria-label', `Featured slide ${idx + 1}`);
       dot.addEventListener('click', () => {
         state.heroIndex = idx;
@@ -1215,7 +1204,7 @@
     const altTitle = API.getAltTitle(primary);
     const poster = primary.coverImage?.extraLarge || primary.coverImage?.large || primary.coverImage?.medium
       || selectedSeason.coverImage?.extraLarge || selectedSeason.coverImage?.large || '';
-    const banner = primary.bannerImage || selectedSeason.bannerImage || poster;
+    const banner = primary.bannerImage || selectedSeason.bannerImage;
 
     $('detailsBannerImg').style.backgroundImage = banner ? `url("${banner}")` : 'none';
     $('detailsPoster').src = poster;
@@ -3219,7 +3208,7 @@
           const anime = isGroup ? entry.primary : entry;
           const title = isGroup ? entry.canonicalTitle : API.getTitle(anime);
           const altTitle = API.getAltTitle(anime);
-          const poster = anime.coverImage?.medium || anime.coverImage?.large || '';
+          const poster = anime.coverImage?.large || anime.coverImage?.medium || '';
           const targetId = isGroup ? entry.canonicalId : anime.id;
 
           const item = document.createElement('button');

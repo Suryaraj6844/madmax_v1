@@ -14,7 +14,7 @@
 
   --text-primary: #f6f7fb;
   --text-secondary: #a7afc4;
-  --text-muted: #707a92;
+  --text-muted: #959bb0;
 
   --accent: #8b5cf6;
   --accent-strong: #7c3aed;
@@ -34,7 +34,8 @@
   --radius-pill: 9999px;
 
   --nav-height: 72px;
-  --container-max: 1520px;
+  --container-max: clamp(1520px, 88vw, 2240px);
+  --cyan: #6be4ea;
   --shadow-card: 0 18px 44px rgba(0, 0, 0, 0.5);
   --shadow-modal: 0 32px 80px rgba(0, 0, 0, 0.8);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
@@ -914,134 +915,105 @@ body.reduced-effects .brand-text::after {
 }
 
 /* ================= HERO BANNER CAROUSEL ================= */
-.hero-banner {
-  --hero-accent: var(--accent);
-  position: relative;
-  width: 100%;
-  min-height: clamp(550px, 70vh, 700px);
-  overflow: hidden;
-  background: #05060b;
-  border-bottom: 1px solid var(--border);
-  isolation: isolate;
+#viewHome {
+  --gutter: clamp(14px, 3vw, 40px);
+  max-width: var(--container-max);
+  margin-inline: auto;
+  padding-top: clamp(12px, 1.8vw, 28px);
 }
+
+.hero-banner {
+  isolation: isolate;
+  position: relative;
+  margin-inline: var(--gutter);
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: clamp(16px, 2vw, 28px);
+  background: #100e1c;
+  box-shadow: 0 18px 46px #0004;
+}
+
+.hero-banner:empty { display: none; }
 
 .hero-slide {
   position: relative;
-  width: 100%;
-  min-height: clamp(550px, 70vh, 700px);
-  display: flex;
-  align-items: stretch;
-  animation: heroFade 0.5s var(--ease-out);
+  isolation: isolate;
+  display: grid;
+  align-items: center;
+  min-height: clamp(390px, 32vw, 560px);
+  animation: heroFade .36s ease-out;
 }
 
 @keyframes heroFade {
-  from { opacity: 0.3; transform: scale(1.006); }
-  to { opacity: 1; transform: scale(1); }
+  from { opacity: .7; }
+  to { opacity: 1; }
+}
+
+.hero-backdrop, .hero-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
 }
 
 .hero-backdrop {
-  position: absolute;
-  inset: 0;
+  left: 17%;
   background-size: cover;
-  background-position: center 22%;
-  transform: scale(1.015);
-  filter: saturate(1.06) contrast(1.03);
-  will-change: transform;
+  background-position: center;
 }
 
 .hero-backdrop.poster-fallback {
-  background-position: center 20%;
-  filter: blur(34px) brightness(0.42) saturate(1.25);
-  transform: scale(1.18);
+  left: 0;
+  background: radial-gradient(ellipse at 75% 50%, color-mix(in srgb, var(--hero-accent) 46%, #181426), #100e1c 75%);
 }
 
 .hero-scrim {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background:
-    linear-gradient(90deg, rgba(5, 6, 11, 0.97) 0%, rgba(5, 6, 11, 0.92) 26%, rgba(5, 6, 11, 0.62) 55%, rgba(5, 6, 11, 0.14) 84%, rgba(5, 6, 11, 0.3) 100%),
-    linear-gradient(0deg, #05060b 0%, rgba(5, 6, 11, 0.9) 17%, rgba(5, 6, 11, 0.36) 52%, rgba(5, 6, 11, 0.08) 100%),
-    linear-gradient(180deg, rgba(5, 6, 11, 0.72) 0%, transparent 26%);
-}
-
-.hero-scrim::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(ellipse 46% 42% at 16% 88%, color-mix(in srgb, var(--hero-accent) 26%, transparent), transparent 70%);
-  mix-blend-mode: screen;
-  opacity: 0.6;
-  pointer-events: none;
+  background: linear-gradient(90deg, #0c0a16 5%, #100d1af2 24%, #110d1bd9 40%, #140d1d7a 62%, transparent 84%),
+    linear-gradient(0deg, #090714b8, transparent 42%);
 }
 
 .hero-content {
-  position: relative;
-  z-index: 2;
-  width: 100%;
-  max-width: var(--container-max);
-  margin: 0 auto;
-  padding: clamp(122px, 17vh, 184px) clamp(18px, 3vw, 40px) clamp(64px, 6vw, 88px);
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(238px, 294px);
-  align-items: end;
-  gap: clamp(30px, 5vw, 78px);
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+  padding: clamp(32px, 3.8vw, 68px) clamp(24px, 4vw, 72px) 68px;
 }
 
-.hero-content.no-art {
-  grid-template-columns: minmax(0, 780px);
-}
-
-.hero-spotlight-box {
-  max-width: 700px;
-  min-width: 0;
-}
+.hero-spotlight-box { min-width: 0; }
 
 .hero-rank-badge {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 13px 6px 10px;
-  border-radius: var(--radius-pill);
-  background: linear-gradient(135deg, rgba(139, 92, 246, 0.3), rgba(139, 92, 246, 0.08));
-  border: 1px solid rgba(196, 181, 253, 0.34);
-  color: #e9d5ff;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 10.5px;
-  font-weight: 600;
+  gap: 10px;
+  margin-bottom: 16px;
+  font: 600 11px/1.5 'JetBrains Mono', monospace;
+  letter-spacing: .15em;
   text-transform: uppercase;
-  letter-spacing: 0.13em;
-  margin-bottom: 18px;
-  backdrop-filter: blur(8px);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: #a8f4f3;
 }
 
 .hero-rank-badge::before {
   content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--hero-accent);
-  box-shadow: 0 0 10px var(--hero-accent);
+  width: 25px;
+  height: 2px;
+  background: var(--cyan);
 }
 
 .hero-title {
-  font-size: clamp(34px, 4.6vw, 62px);
-  font-weight: 900;
-  line-height: 1.03;
-  letter-spacing: -0.035em;
-  color: #fff;
+  font-size: clamp(36px, 4.6vw, 84px);
+  line-height: 1.01;
+  letter-spacing: -.045em;
+  font-weight: 800;
+  overflow-wrap: anywhere;
   margin-bottom: 18px;
-  max-width: 15ch;
-  text-shadow: 0 8px 40px rgba(0, 0, 0, 0.56);
 }
 
 .hero-meta-row {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 16px;
+  align-items: center;
+  gap: 7px 10px;
+  margin-bottom: 10px;
 }
 
 .meta-pill {
@@ -1112,101 +1084,17 @@ body.reduced-effects .brand-text::after {
 }
 
 .hero-art-card {
-  position: relative;
-  justify-self: end;
-  align-self: end;
-  width: 100%;
-  max-width: 294px;
-  padding: 7px;
-  border-radius: 22px;
-  background: linear-gradient(155deg, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.04) 46%, rgba(139, 92, 246, 0.28));
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow:
-    0 34px 80px rgba(0, 0, 0, 0.72),
-    0 0 80px color-mix(in srgb, var(--hero-accent) 32%, transparent);
-  backdrop-filter: blur(6px);
-}
-
-.hero-art-card::before {
-  content: '';
-  position: absolute;
-  inset: -26px;
-  z-index: -1;
-  border-radius: 36px;
-  background: radial-gradient(ellipse at 50% 58%, color-mix(in srgb, var(--hero-accent) 30%, transparent), transparent 68%);
-  filter: blur(28px);
-  pointer-events: none;
-}
-
-.hero-art-frame {
-  position: relative;
-  overflow: hidden;
-  border-radius: 16px;
-  aspect-ratio: 2 / 3;
-  background: #090b13;
+  justify-self: center;
+  width: clamp(145px, 15vw, 230px);
 }
 
 .hero-art-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 18%;
   display: block;
-}
-
-.hero-art-frame::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(180deg, rgba(5, 6, 11, 0) 48%, rgba(5, 6, 11, 0.82) 100%);
-  pointer-events: none;
-}
-
-.hero-art-badge {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  z-index: 2;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 9.5px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: #f5f3ff;
-  padding: 5px 9px;
-  border-radius: 7px;
-  background: rgba(5, 6, 11, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.17);
-  backdrop-filter: blur(10px);
-}
-
-.hero-art-caption {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 14px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: #d9deee;
-}
-
-.hero-art-kind {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  letter-spacing: 0.02em;
-}
-
-.hero-art-score {
-  flex-shrink: 0;
-  font-family: 'JetBrains Mono', monospace;
-  font-weight: 600;
-  color: #fde68a;
+  width: 100%;
+  max-height: 340px;
+  object-fit: contain;
+  border-radius: 9px;
+  box-shadow: 0 16px 40px #0006;
 }
 
 .hero-nav-controls {
@@ -3588,13 +3476,6 @@ body.focus-mode .exit-focus-btn {
   .watch-layout {
     grid-template-columns: minmax(0, 1fr) 310px;
   }
-  .hero-content {
-    grid-template-columns: minmax(0, 1fr) minmax(220px, 250px);
-    gap: 38px;
-  }
-  .hero-art-card {
-    max-width: 250px;
-  }
   .anime-grid {
     grid-template-columns: repeat(auto-fill, minmax(186px, 1fr));
   }
@@ -3618,29 +3499,6 @@ body.focus-mode .exit-focus-btn {
   .details-hero-inner {
     grid-template-columns: 190px minmax(0, 1fr);
     gap: 26px;
-  }
-
-  .hero-content {
-    grid-template-columns: minmax(0, 1fr) minmax(190px, 212px);
-    gap: 34px;
-    padding-top: clamp(108px, 15vh, 144px);
-    padding-bottom: 82px;
-  }
-
-  .hero-content.no-art {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .hero-art-card {
-    max-width: 212px;
-  }
-
-  .hero-title {
-    max-width: 20ch;
-  }
-
-  .hero-nav-controls {
-    bottom: 22px;
   }
 }
 
@@ -3704,36 +3562,6 @@ body.focus-mode .exit-focus-btn {
     opacity: 0.92;
   }
 
-  .hero-banner,
-  .hero-slide,
-  .hero-skeleton {
-    min-height: 540px;
-  }
-  .hero-content,
-  .hero-content.no-art {
-    grid-template-columns: minmax(0, 1fr);
-    padding-top: 104px;
-    padding-bottom: 80px;
-  }
-  .hero-art-card {
-    display: none;
-  }
-  .hero-title {
-    font-size: clamp(31px, 7.2vw, 44px);
-    max-width: 17ch;
-  }
-  .hero-desc {
-    font-size: 14px;
-    line-height: 1.68;
-    margin-bottom: 22px;
-  }
-  .hero-rank-badge {
-    margin-bottom: 15px;
-  }
-  .hero-nav-controls {
-    bottom: 20px;
-    right: 18px;
-  }
   .home-rails {
     padding-top: 30px;
     gap: 38px;
@@ -3769,43 +3597,9 @@ body.focus-mode .exit-focus-btn {
   .browse-filters {
     grid-template-columns: 1fr;
   }
-  .hero-banner,
-  .hero-slide,
-  .hero-skeleton {
-    min-height: 510px;
-  }
-  .hero-content,
-  .hero-content.no-art {
-    padding-top: 96px;
-    padding-bottom: 76px;
-  }
-  .hero-title {
-    font-size: clamp(29px, 8.6vw, 36px);
-  }
-  .hero-meta-row {
-    gap: 6px;
-  }
   .meta-pill {
     font-size: 11.5px;
     padding: 4px 9px;
-  }
-  .hero-genres {
-    gap: 6px;
-  }
-  .hero-genre-tag {
-    font-size: 11px;
-    padding: 3px 9px;
-  }
-  .hero-actions {
-    gap: 8px;
-  }
-  .hero-actions .btn-lg {
-    padding: 12px 18px;
-    font-size: 13.5px;
-  }
-  .hero-nav-controls {
-    left: 18px;
-    right: auto;
   }
   .rail-track .anime-card {
     flex: 0 0 154px;
@@ -3846,4 +3640,164 @@ body.reduced-effects *::after {
 
 body.reduced-effects .player-ambient {
   display: none;
+}
+
+/* Shared chrome and catalog surfaces */
+body { background-attachment: scroll; }
+.top-nav { background: #0c0b13ed; box-shadow: none; }
+.brand-particles, .brand-mark::before, .brand-mark::after, .brand-text::after { display: none; }
+.brand-mark { border-radius: 9px; box-shadow: 0 0 14px #955aff45; }
+.brand-text {
+  font-style: italic;
+  letter-spacing: -.045em;
+  color: #fff;
+  background: none;
+  -webkit-text-fill-color: currentColor;
+  animation: none;
+  filter: none;
+}
+.brand-text span { color: #bd98ff; -webkit-text-fill-color: currentColor; }
+.brand-logo::after { bottom: -4px; opacity: .35; }
+.nav-link.active { background: #9771ff18; box-shadow: inset 0 -2px #a77bfa; border-radius: 8px; }
+.section-eyebrow, .server-group-label, .details-season-meta { color: var(--cyan); }
+.page-header h1 { font-size: clamp(32px, 4vw, 58px); line-height: 1.12; }
+.hero-meta-row .meta-pill { padding: 0; border: 0; background: none; backdrop-filter: none; }
+.hero-meta-row .meta-pill + .meta-pill::before { content: '·'; color: #9692a7; margin-right: 4px; }
+.hero-genres { margin-bottom: 12px; }
+.hero-genre-tag { border-radius: 5px; padding: 2px 8px; color: #d1cdda; }
+.hero-desc { max-width: 55ch; -webkit-line-clamp: 2; }
+.hero-actions .btn, .details-actions .btn { border-radius: 10px; }
+.hero-nav-controls { bottom: 13px; right: clamp(16px, 3vw, 42px); padding: 2px 6px; }
+.hero-dots { gap: 0; }
+.hero-dot, .hero-dot.active {
+  position: relative;
+  width: 24px;
+  height: 34px;
+  background: transparent;
+  box-shadow: none;
+}
+.hero-dot::after {
+  content: '';
+  position: absolute;
+  inset: calc(50% - 2px) 4px auto;
+  height: 3px;
+  border-radius: 4px;
+  background: #ffffff64;
+}
+.hero-dot.active::after { background: var(--cyan); }
+.home-rails { padding-inline: var(--gutter); gap: clamp(24px, 3vw, 48px); }
+.rail-header { flex-wrap: wrap; }
+.rail-accent-bar { background: linear-gradient(var(--cyan), #ac79ff); box-shadow: none; }
+.rail-track .anime-card, .rail-track .card-skeleton { flex: 0 0 clamp(140px, 15vw, 245px); }
+.rail-track { padding-inline: 2px; }
+.anime-grid { grid-template-columns: repeat(auto-fill, minmax(clamp(132px, 17vw, 214px), 1fr)); gap: clamp(10px, 1.4vw, 23px); }
+.anime-card { min-width: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+.anime-card:hover { transform: translateY(-3px); box-shadow: none; }
+.card-poster-wrap { border-radius: 12px; border: 1px solid #ffffff1a; box-shadow: 0 6px 14px #0004; }
+.anime-card:hover .card-poster-wrap { border-color: var(--border-accent); }
+.card-body { padding: 10px 2px 4px; justify-content: flex-start; gap: 4px; }
+.card-title { display: block; overflow-wrap: anywhere; min-height: 0; font-size: clamp(14px, 1.1vw, 18px); }
+.card-meta { white-space: normal; overflow-wrap: anywhere; }
+.card-top-badges { inset: 7px 7px auto; flex-wrap: wrap; justify-content: flex-start; }
+.card-badge { padding: 3px 6px; }
+.poster-missing img { visibility: hidden; }
+.card-progress-fill { background: linear-gradient(90deg, var(--accent), var(--cyan)); }
+.card-quick-action:focus-visible { opacity: 1; }
+#heroBanner .hero-skeleton { height: clamp(390px, 32vw, 560px); }
+.details-banner-bg { filter: none; transform: none; background-position: center; }
+.details-banner-scrim {
+  background: linear-gradient(0deg, var(--bg-base), #090813df 45%, #0908136e),
+    linear-gradient(90deg, #0e091bf2, #100d1ab8 55%, transparent);
+}
+.details-header-info, .watch-info-body, .watch-breadcrumb { overflow-wrap: anywhere; }
+.details-season-tab, .lib-tab { border-radius: 10px; }
+.details-series-section, .browse-toolbar, .watch-episodes-panel, .watch-servers-card, .watch-info-card {
+  background: linear-gradient(135deg, #181522, #0f1019 75%);
+  border-color: #ffffff17;
+}
+.watch-layout > *, .browse-filters > * { min-width: 0; }
+.server-card-head, .ep-panel-head { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.player-ambient { inset: 0; filter: none; }
+.player-frame-wrap { border-color: #b294ff45; box-shadow: 0 12px 36px #0005; }
+.player-overlay { overflow: auto; justify-content: safe center; }
+.watch-breadcrumb { flex-wrap: wrap; }
+.crumb-btn { max-width: 100%; text-align: left; }
+
+@media (max-width: 960px) {
+  .mobile-menu-btn { display: inline-flex; }
+  .nav-links { display: none; }
+}
+
+@media (max-width: 700px) {
+  :root { --nav-height: 62px; }
+  .nav-search-wrap.expanded {
+    position: absolute;
+    left: 12px;
+    right: 66px;
+    z-index: 4;
+  }
+  .nav-search-input-box { width: 100%; }
+  .nav-search-dropdown { position: fixed; top: calc(var(--nav-height) + 5px); inset-inline: 12px; width: auto; max-height: 70vh; overflow: auto; }
+  .hero-slide { display: block; min-height: 0; }
+  .hero-backdrop { inset: 0 0 auto; height: clamp(130px, 42vw, 250px); }
+  .hero-scrim { background: linear-gradient(0deg, #100e1c 0%, transparent 68%); height: clamp(132px, 43vw, 254px); }
+  .hero-content { display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 16px; padding: 18px 18px 12px; }
+  .hero-content.no-art { padding-top: clamp(105px, 32vw, 190px); }
+  .hero-backdrop.poster-fallback ~ .hero-content.no-art { padding-top: 30px; }
+  .hero-art-card { width: clamp(100px, 28vw, 145px); align-self: center; }
+  .hero-rank-badge { margin-bottom: 8px; font-size: 10px; }
+  .hero-title { font-size: clamp(29px, 7.3vw, 46px); margin-bottom: 12px; }
+  .hero-desc { font-size: 13px; margin-bottom: 16px; }
+  .hero-actions { gap: 7px; }
+  .hero-actions .btn-lg { padding: 10px 13px; min-height: 44px; font-size: 13px; }
+  .hero-nav-controls { position: static; width: fit-content; margin: 3px 18px 14px auto; }
+  .rail-header { gap: 8px; }
+  .rail-actions { margin-left: auto; }
+  .rail-more-link { padding-inline: 4px; }
+  .watch-controls-bar { gap: 7px; }
+  .controls-group { gap: 6px; }
+  .watch-info-actions, .ep-tools-row { flex-wrap: wrap; }
+  .server-group { flex-direction: column; align-items: flex-start; }
+  .ep-search-box { min-width: min(146px, 100%); }
+  .watch-episodes-panel { max-height: max(480px, 70vh); }
+  .player-overlay { padding: 10px; gap: 5px; }
+  .browse-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .browse-filters select { width: 100%; }
+  .toast-container { max-width: calc(100% - 40px); }
+}
+
+@media (max-width: 374px) {
+  .nav-inner, .nav-left, .nav-right { gap: 6px; }
+  .brand-logo { gap: 5px; }
+  .brand-mark { width: 30px; height: 30px; }
+  .browse-filters { grid-template-columns: minmax(0, 1fr); }
+  .hero-content { padding-inline: 14px; }
+  .rail-header { align-items: flex-start; }
+}
+
+@media (pointer: coarse), (max-width: 700px) {
+  .card-quick-action, .icon-btn, .nav-search-toggle, .hero-arrow-btn, .rail-scroll-btn, .ep-layout-btn {
+    width: 44px; height: 44px;
+  }
+  .card-quick-action { opacity: 1; }
+  .hero-dot { min-height: 44px; }
+  .ctrl-btn, .ctrl-toggle, .audio-pill, .hsub-pill, .ep-item-btn, .server-btn,
+  .details-range-pill, .details-season-tab, .watch-season-pill, .range-btn,
+  .lib-tab, .browse-filters select { min-height: 44px; }
+}
+
+@media (max-width: 700px) {
+  .details-hero-inner { gap: 18px; }
+  .details-poster-wrap { width: clamp(104px, 26vw, 154px); border-radius: 10px; }
+  .details-actions { gap: 7px; }
+  .details-actions .btn { min-height: 44px; padding: 10px 13px; }
+  .details-episodes-grid:not(.compact) { grid-template-columns: repeat(auto-fill, minmax(min(135px, 100%), 1fr)); }
+  .filter-chip { max-width: 100%; overflow-wrap: anywhere; }
+  .watch-episodes-panel .ep-search-box { min-height: 44px; }
+  .pref-row { flex-wrap: wrap; }
+}
+
+@media (hover: none) {
+  .anime-card:hover, .anime-card:hover .card-poster-wrap img { transform: none; }
+  .anime-card:hover .card-hover-layer { opacity: 0; }
 }
