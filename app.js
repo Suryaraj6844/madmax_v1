@@ -8,13 +8,27 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // A small resident collection keeps the home screen useful while the live catalog loads.
+  const staffPicks = [
+    [1, 'Cowboy Bebop', 'bebop', 1998, 26, ['Action', 'Sci-Fi'], 'Spike Spiegel and the Bebop crew chase bounties across the solar system, one bad payday at a time.'],
+    [205, 'Samurai Champloo', 'champloo', 2004, 26, ['Action', 'Adventure'], 'Two rival swordsmen join Fuu on her search for a samurai who smells of sunflowers.'],
+    [47, 'Akira', 'akira', 1988, 1, ['Action', 'Sci-Fi'], 'A motorcycle gang is drawn into a battle over a terrifying psychic power in Neo-Tokyo.'],
+    [30, 'Neon Genesis Evangelion', 'evangelion', 1995, 26, ['Mecha', 'Drama'], 'Summoned to Tokyo-3 by his father, Shinji becomes the pilot of Evangelion Unit-01.'],
+    [199, 'Spirited Away', 'spirited-away', 2001, 1, ['Adventure', 'Fantasy'], 'Chihiro enters a bathhouse for spirits in a bid to save her parents and find her way home.'],
+    [6, 'Trigun', 'trigun', 1998, 26, ['Action', 'Adventure'], 'A huge bounty follows Vash the Stampede across a desert planet, much to the dismay of two insurance agents.']
+  ].map(([id, name, image, seasonYear, episodes, genres, description]) => ({
+    id, title: { english: name }, seasonYear, episodes, genres, description,
+    format: episodes === 1 ? 'MOVIE' : 'TV', status: 'FINISHED',
+    coverImage: { large: `assets/${image}.webp` },
+    bannerImage: id === 1 ? 'assets/bebop-banner.webp' : null
+  }));
+
   const state = {
     currentView: 'home',
     homeData: null,
     heroSlides: [],
     heroIndex: 0,
     heroTimer: null,
-    heroPaused: false,
 
     browse: {
       search: '',
@@ -374,7 +388,7 @@
 
     card.addEventListener('click', openTarget);
     card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
+      if (e.target === card && (e.key === 'Enter' || e.key === ' ')) {
         e.preventDefault();
         openTarget();
       }
@@ -491,22 +505,25 @@
     }
 
     $('homeError').classList.add('hidden');
-    $('heroBanner').innerHTML = '<div class="hero-skeleton skeleton"></div>';
-    renderHomeLoadingSkeletons();
+    state.heroSlides = staffPicks;
+    renderHeroBanner();
+    renderHomeRails();
+    startHeroAutoAdvance();
 
     try {
       const data = await API.fetchHomeData();
       state.homeData = data;
       const withBanner = data.hero.filter((m) => Boolean(m.bannerImage));
-      state.heroSlides = (withBanner.length >= 4 ? withBanner : data.hero).slice(0, 6);
-      state.heroIndex = 0;
+      const liveSlides = (withBanner.length >= 4 ? withBanner : data.hero).filter((m) => m.id !== staffPicks[0].id);
+      if (liveSlides.length) {
+        state.heroSlides = [staffPicks[0], ...liveSlides.slice(0, 5)];
+        state.heroIndex = 0;
+      }
 
       renderHeroBanner();
       renderHomeRails();
       startHeroAutoAdvance();
     } catch (err) {
-      $('heroBanner').innerHTML = '';
-      $('homeRails').innerHTML = '';
       const errBox = $('homeError');
       errBox.innerHTML = '';
       errBox.appendChild(createErrorBanner(err, () => {
@@ -517,32 +534,15 @@
     }
   }
 
-  function renderHomeLoadingSkeletons() {
-    const rails = $('homeRails');
-    rails.innerHTML = '';
-    for (let r = 0; r < 3; r++) {
-      const sec = document.createElement('section');
-      sec.className = 'rail-section';
-      sec.innerHTML = `
-        <div class="rail-header">
-          <div class="skel-line skeleton" style="width:180px;height:22px;"></div>
-        </div>
-        <div class="rail-track"></div>
-      `;
-      renderCardSkeletons(sec.querySelector('.rail-track'), 8);
-      rails.appendChild(sec);
-    }
-  }
-
   function startHeroAutoAdvance() {
     stopHeroAutoAdvance();
-    if (prefersReducedMotion() || state.heroSlides.length <= 1) return;
+    if (state.currentView !== 'home' || prefersReducedMotion() || state.heroSlides.length <= 1) return;
     state.heroTimer = setInterval(() => {
-      if (state.currentView === 'home' && !state.heroPaused) {
+      if (state.currentView === 'home' && !document.hidden && !$('heroBanner').matches(':hover, :focus-within')) {
         state.heroIndex = (state.heroIndex + 1) % state.heroSlides.length;
         renderHeroBanner();
       }
-    }, 7500);
+    }, 11000);
   }
 
   function renderHeroBanner() {
@@ -566,6 +566,8 @@
       '--hero-accent',
       /^#[0-9a-f]{6}$/i.test(coverColor) ? coverColor : 'var(--accent)'
     );
+    const focusedControl = container.contains(document.activeElement) ? document.activeElement : null;
+    const focusedNavLabel = focusedControl?.closest('.hero-nav-controls') ? focusedControl.getAttribute('aria-label') : null;
     container.innerHTML = '';
     const slide = document.createElement('div');
     slide.className = 'hero-slide';
@@ -585,11 +587,18 @@
 
     const rankBadge = document.createElement('div');
     rankBadge.className = 'hero-rank-badge';
-    rankBadge.textContent = `Trending spotlight  /  ${String(state.heroIndex + 1).padStart(2, '0')}`;
+    rankBadge.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="m12 1 2.9 7.5L22 12l-7.1 3.1L12 23l-3.1-7.9L2 12l6.9-3.5z"/></svg> In the spotlight';
 
     const h1 = document.createElement('h1');
     h1.className = 'hero-title';
-    h1.textContent = title;
+    if (anime === staffPicks[0]) {
+      h1.append('Cowboy ');
+      const secondLine = document.createElement('span');
+      secondLine.textContent = 'Bebop';
+      h1.appendChild(secondLine);
+    } else {
+      h1.textContent = title;
+    }
 
     const metaRow = document.createElement('div');
     metaRow.className = 'hero-meta-row';
@@ -612,12 +621,12 @@
       metaRow.appendChild(y);
     }
     const epCount = anime.episodes
-      ? `${anime.episodes} Episodes`
+      ? `${anime.episodes} Episode${anime.episodes === 1 ? '' : 's'}`
       : (anime.nextAiringEpisode?.episode ? `${Math.max(1, anime.nextAiringEpisode.episode - 1)} Released` : API.formatStatus(anime.status));
     const epPill = document.createElement('span');
     epPill.className = 'meta-pill';
     epPill.textContent = epCount;
-    metaRow.appendChild(epPill);
+    if (anime.format !== 'MOVIE') metaRow.appendChild(epPill);
 
     const genresWrap = document.createElement('div');
     genresWrap.className = 'hero-genres';
@@ -650,11 +659,13 @@
     const listBtn = document.createElement('button');
     listBtn.type = 'button';
     listBtn.className = `btn btn-glass btn-lg${inWatchlist ? ' in-list' : ''}`;
-    listBtn.textContent = inWatchlist ? '✓ In Watchlist' : '+ Add to Watchlist';
+    listBtn.textContent = inWatchlist ? '✓ Watchlist' : '+ Watchlist';
+    listBtn.setAttribute('aria-pressed', String(inWatchlist));
     listBtn.addEventListener('click', () => {
       const res = Storage.toggleWatchlist(anime);
       listBtn.classList.toggle('in-list', res.added);
-      listBtn.textContent = res.added ? '✓ In Watchlist' : '+ Add to Watchlist';
+      listBtn.textContent = res.added ? '✓ Watchlist' : '+ Watchlist';
+      listBtn.setAttribute('aria-pressed', String(res.added));
       showToast(res.added ? `Added "${title}" to Watchlist` : `Removed "${title}" from Watchlist`);
       renderHomeRails();
     });
@@ -662,10 +673,13 @@
     const infoBtn = document.createElement('button');
     infoBtn.type = 'button';
     infoBtn.className = 'btn btn-ghost btn-lg';
-    infoBtn.textContent = 'Details';
+    infoBtn.setAttribute('aria-label', `View details for ${title}`);
+    infoBtn.title = 'Anime details';
+    infoBtn.innerHTML = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg>';
     infoBtn.addEventListener('click', () => navigate(`#/anime/${anime.id}`));
 
-    actions.append(watchBtn, listBtn, infoBtn);
+    actions.append(watchBtn, listBtn);
+    if (!isUpcoming) actions.append(infoBtn);
     box.append(rankBadge, h1, metaRow, genresWrap, desc, actions);
     content.appendChild(box);
 
@@ -732,13 +746,17 @@
       startHeroAutoAdvance();
     });
 
-    navControls.append(prevBtn, dotsWrap, nextBtn);
+    const position = document.createElement('span');
+    position.className = 'hero-position';
+    position.textContent = `${String(state.heroIndex + 1).padStart(2, '0')} / ${String(state.heroSlides.length).padStart(2, '0')}`;
+    navControls.append(position, dotsWrap, prevBtn, nextBtn);
     slide.append(bg, scrim, content, navControls);
 
-    slide.addEventListener('mouseenter', () => { state.heroPaused = true; });
-    slide.addEventListener('mouseleave', () => { state.heroPaused = false; });
 
     container.appendChild(slide);
+    if (focusedNavLabel) {
+      Array.from(navControls.querySelectorAll('button')).find((btn) => btn.getAttribute('aria-label') === focusedNavLabel)?.focus({ preventScroll: true });
+    }
   }
 
   function createRailSection(title, items, options = {}) {
@@ -842,6 +860,7 @@
       if (wl) frag.appendChild(wl);
     }
 
+    frag.appendChild(createRailSection('MadMax Picks', staffPicks));
     const data = state.homeData;
     if (data) {
       const groupList = (list) => (Series ? Series.groupMediaList(list || []) : (list || []));

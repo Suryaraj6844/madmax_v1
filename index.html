@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MADMAX — Anime Streaming</title>
+  <link rel="icon" type="image/svg+xml" href="assets/madmax-mark.svg">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -20,13 +21,8 @@
         </button>
 
         <a href="#/" class="brand-logo" aria-label="MADMAX Home">
-          <span class="brand-particles" aria-hidden="true">
-            <i></i><i></i><i></i><i></i><i></i><i></i>
-          </span>
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5.14v14l11-7-11-7z"/></svg>
-          </span>
-          <span class="brand-text" data-text="MADMAX">MAD<span>MAX</span></span>
+          <img class="brand-emblem" src="assets/madmax-mark.svg" width="42" height="34" alt="">
+          <span class="brand-wordmark" aria-hidden="true">MAD<span>MAX</span></span>
         </a>
 
         <nav class="nav-links" aria-label="Primary navigation">
@@ -82,8 +78,8 @@
     <!-- HOME VIEW -->
     <section id="viewHome" class="view">
       <div id="heroBanner" class="hero-banner" aria-label="Featured anime"></div>
-      <div id="homeError" class="page-error hidden"></div>
       <div id="homeRails" class="home-rails"></div>
+      <div id="homeError" class="page-error hidden"></div>
     </section>
 
     <!-- BROWSE VIEW -->
@@ -558,7 +554,7 @@
   <footer class="app-footer">
     <div class="footer-inner">
       <div class="footer-brand-block">
-        <span class="footer-brand">MAD<span>MAX</span></span>
+        <a href="#/" class="brand-logo" aria-label="MadMax home"><img class="brand-emblem" src="assets/madmax-mark.svg" width="32" height="26" alt=""><span class="brand-wordmark">MAD<span>MAX</span></span></a>
         <span class="footer-note">Anime discovery &amp; streaming powered by AniList metadata.</span>
       </div>
       <div class="footer-links">
