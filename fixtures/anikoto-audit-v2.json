@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "provenance": "Metadata fields transcribed from the supplied AGY audit, not the original upstream responses. Unreported fields are deliberately omitted. Tests use explicitly synthetic corroborating metadata; no playback evidence.",
+  "reportedDateFields": [
+    {"series": 8980, "season": "unknown", "aired": "2026-07-18", "start": [2026, 7, 18]},
+    {"series": 10048, "season": "unknown"},
+    {"series": 9027, "season": "unknown", "aired": "2026 to ?", "start": [2026, null, null]},
+    {"series": 8869, "season": "unknown", "aired": "2026", "start": [2026, null, null]},
+    {"series": 8839, "season": "unknown", "aired": "2026", "start": [2026, null, null]},
+    {"series": 8838, "aired": "2026-10", "start": [2026, 10, null]},
+    {"series": 8841, "aired": "2026-10", "start": [2026, 10, null]},
+    {"series": 8867, "aired": "2026-10", "start": [2026, 10, null]},
+    {"series": 9031, "aired": "Sep 2026 to ?", "start": [2026, 9, null]},
+    {"series": 8903, "aired": "Jul 3, 2026 to Nov 30, 1899", "start": [2026, 7, 3]}
+  ],
+  "sharedMalDirectRows": [[4806, 102427, 36040], [6989, 137728, 51039], [7317, 185721, 59953]],
+  "previouslyWorkingRow": {"series": 8980, "ani": 214260, "mal": 61619, "title": "A Good Day to Ascend", "episodes": 24, "season": "unknown", "aired": "2026-07-18"}
+}

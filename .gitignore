@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+/watch-model.js
+/watch-model.test.js
+/provider_budget.py
+/fixtures/watch-v2/
+/MADMAX_V2_*.md
+/MADMAX_PROVIDER_RESEARCH.md

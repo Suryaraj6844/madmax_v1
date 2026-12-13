@@ -7,10 +7,11 @@
     HISTORY: 'madmax_v2_history'
   };
 
-  const VALID_SERVERS = new Set(['zoko', 'megaplay', 'yenime', 'animesalt']);
+  const VALID_SERVERS = new Set(['zoko', 'megaplay', 'yenime', 'animesalt', 'anikoto']);
 
   const DEFAULT_PREFS = {
     preferredAudio: 'sub',
+    anikotoAudio: 'auto',
     preferredServer: 'zoko',
     zokoTrack: 'sub',
     autoPlay: true,
@@ -140,9 +141,18 @@
     return Array.from(ids);
   }
 
+  function normalizeAnikotoAudio(value) {
+    return ['auto', 'sub', 'dub'].includes(value) ? value : 'auto';
+  }
+
   function sanitizePrefs(prefs) {
     const next = { ...DEFAULT_PREFS, ...prefs };
     let migrated = false;
+    const anikotoAudio = normalizeAnikotoAudio(next.anikotoAudio);
+    if (next.anikotoAudio !== anikotoAudio) {
+      next.anikotoAudio = anikotoAudio;
+      migrated = true;
+    }
     if (next.preferredAudio !== 'sub' && next.preferredAudio !== 'dub') {
       next.preferredAudio = 'sub';
       migrated = true;
@@ -303,7 +313,8 @@
   function setLastSelectedEpisode(anime, episodeNumber, audio, server, seriesMeta) {
     const summary = normalizeAnimeSummary(anime, seriesMeta);
     if (!summary) return null;
-    const ep = Number(episodeNumber) || 1;
+    const ep = Number(episodeNumber);
+    if (!Number.isFinite(ep) || ep <= 0) return null;
     const map = getHistoryMap();
     const key = String(summary.id);
     const existing = map[key] || {};
@@ -328,7 +339,8 @@
   function recordPlaybackProgress(anime, episodeNumber, currentTime, duration, audio, server, seriesMeta) {
     const summary = normalizeAnimeSummary(anime, seriesMeta);
     if (!summary) return null;
-    const ep = Number(episodeNumber) || 1;
+    const ep = Number(episodeNumber);
+    if (!Number.isFinite(ep) || ep <= 0) return null;
     const pos = Math.max(0, Number(currentTime) || 0);
     const dur = Math.max(0, Number(duration) || 0);
 
@@ -366,7 +378,8 @@
   function markEpisodeCompleted(anime, episodeNumber, audio, server, seriesMeta) {
     const summary = normalizeAnimeSummary(anime, seriesMeta);
     if (!summary) return null;
-    const ep = Number(episodeNumber) || 1;
+    const ep = Number(episodeNumber);
+    if (!Number.isFinite(ep) || ep <= 0) return null;
     const map = getHistoryMap();
     const key = String(summary.id);
     const existing = map[key] || {};
@@ -542,6 +555,7 @@
   }
 
   global.MadMaxStorage = {
+    normalizeAnikotoAudio,
     getPrefs,
     updatePrefs,
     getWatchlist,

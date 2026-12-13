@@ -66,11 +66,11 @@
       ranges: null,
       currentRange: null,
       audio: 'sub',
+      anikotoAudio: 'auto',
       zokoTrack: 'sub',
       server: 'zoko',
       internalRoute: 'anilist',
       serverStatuses: {},
-      triedMalKeys: new Set(),
       sessionCounter: 0,
       activeSession: null,
       resolveController: null,
@@ -486,7 +486,9 @@
       updateNavHighlight('');
       $('viewWatch').classList.remove('hidden');
       const animeId = Number(segments[1]);
-      const ep = segments[2] ? Number(segments[2]) : null;
+      const rawEpisode = segments[2];
+      const ep = rawEpisode === undefined ? null
+        : (/^\d+(?:\.\d+)?$/.test(rawEpisode) ? Number(rawEpisode) : NaN);
       loadWatchView(animeId, ep, params);
     }
 
@@ -1776,14 +1778,14 @@
     if (frame) frame.src = 'about:blank';
 
     const lastEp = Storage.getLastSelectedEpisode(season.id);
-    const targetEp = explicitEp || lastEp || 1;
+    const targetEp = explicitEp ?? lastEp ?? 1;
     const targetHash = `#/watch/${season.id}/${targetEp}`;
     if (global.location.hash !== targetHash) {
       history.replaceState(null, '', targetHash);
     }
 
     const q = new URLSearchParams();
-    if (state.watch.audio) q.set('audio', state.watch.audio);
+    if (state.watch.server !== 'anikoto' && state.watch.audio) q.set('audio', state.watch.audio);
     if (state.watch.server) q.set('server', state.watch.server);
     loadWatchView(season.id, targetEp, q);
   }
@@ -1824,6 +1826,7 @@
     cancelPendingProviderResolution();
     clearWatchTimers();
     state.watch.activeSession = null;
+    $('playerFrame').src = 'about:blank';
 
     const controller = new AbortController();
     state.watch.abortController = controller;
@@ -1835,11 +1838,11 @@
       const prefs = Storage.getPrefs();
       const history = Storage.getAnimeHistory(media.id);
 
+      const sameTitle = state.watch.anime?.id === media.id;
       state.watch.anime = media;
       state.watch.episodes = API.parseActualEpisodes(media);
       state.watch.internalRoute = 'anilist';
       state.watch.serverStatuses = {};
-      state.watch.triedMalKeys = new Set();
 
       if (state.watch.seriesGroup && state.watch.seriesGroup.memberIds.includes(Number(media.id))) {
         renderWatchSeasonBar();
@@ -1861,6 +1864,11 @@
 
       state.watch.audio = audio;
       state.watch.server = server;
+      // Playback choices belong to this title. History records the resolved player only.
+      const defaultMode = sameTitle ? state.watch.anikotoAudio : prefs.anikotoAudio;
+      state.watch.anikotoAudio = Storage.normalizeAnikotoAudio(
+        server === 'anikoto' && urlParams.has('audio') ? urlParams.get('audio') : defaultMode
+      );
       state.watch.zokoTrack = prefs.zokoTrack === 'hsub' ? 'hsub' : 'sub';
 
       $('watchLoading').classList.add('hidden');
@@ -1874,14 +1882,7 @@
         return;
       }
 
-      let targetEp = requestedEp || history?.watchedEpisode || history?.lastSelectedEpisode || state.watch.episodes[0].number;
-      if (!state.watch.episodes.some((e) => e.number === targetEp)) {
-        targetEp = state.watch.episodes[0].number;
-        if (requestedEp) {
-          showToast(`Episode ${requestedEp} is not released yet. Showing Episode ${targetEp}.`, true);
-        }
-      }
-
+      const targetEp = requestedEp ?? history?.watchedEpisode ?? history?.lastSelectedEpisode ?? state.watch.episodes[0].number;
       state.watch.currentEpisode = targetEp;
       initWatchEpisodeSelector(state.watch.episodes, targetEp);
       playEpisode(targetEp, state.watch.internalRoute, state.watch.server);
@@ -2116,9 +2117,9 @@
   function jumpToWatchEpisodeByNumber() {
     const raw = $('epSearchInput').value.trim();
     const feedback = $('epSearchFeedback');
-    const num = parseFloat(raw);
+    const num = Number(raw);
 
-    if (!raw || Number.isNaN(num) || num < 1) {
+    if (!/^\d+(?:\.\d+)?$/.test(raw) || !Number.isFinite(num) || num <= 0) {
       feedback.textContent = 'Enter a valid episode number.';
       feedback.classList.remove('hidden');
       return;
@@ -2209,6 +2210,10 @@
     const activeServer = state.watch.server;
     const activeAudio = state.watch.audio;
 
+    const automatic = activeServer === 'anikoto' && state.watch.anikotoAudio === 'auto';
+    $('audioAutoBtn').classList.toggle('hidden', activeServer !== 'anikoto');
+    $('audioAutoBtn').classList.toggle('active', automatic);
+    $('audioAutoBtn').setAttribute('aria-pressed', String(automatic));
     $('audioSubBtn').classList.toggle('active', activeAudio === 'sub');
     $('audioDubBtn').classList.toggle('active', activeAudio === 'dub');
 
@@ -2325,7 +2330,24 @@
     };
   }
 
-  function buildErrorActions(allowMalFallback) {
+  function canTryMal(session) {
+    const anime = state.watch.anime;
+    return session && session === state.watch.activeSession &&
+      session.route === 'anilist' && !session.started && !session.endedHandled &&
+      !Providers.PROVIDERS[session.server].asyncResolve &&
+      anime?.id === session.animeId && Number.isSafeInteger(anime.idMal) && anime.idMal > 0 &&
+      !session.triedMal;
+  }
+
+  function tryMal(session) {
+    if (!canTryMal(session)) return false;
+    session.triedMal = true;
+    showToast('Trying the MyAnimeList ID for this episode');
+    playEpisode(session.episode, 'mal', session.server);
+    return true;
+  }
+
+  function buildErrorActions() {
     const actions = [
       {
         label: 'Retry',
@@ -2333,18 +2355,6 @@
         onClick: () => playEpisode(state.watch.currentEpisode, state.watch.internalRoute, state.watch.server)
       }
     ];
-
-    const malKey = `${state.watch.anime?.id}_${state.watch.currentEpisode}_${state.watch.audio}_${state.watch.server}`;
-    if (allowMalFallback && state.watch.anime?.idMal && state.watch.internalRoute === 'anilist' && !state.watch.triedMalKeys.has(malKey)) {
-      actions.push({
-        label: 'Try Alternate Source',
-        primary: false,
-        onClick: () => {
-          state.watch.triedMalKeys.add(malKey);
-          playEpisode(state.watch.currentEpisode, 'mal', state.watch.server);
-        }
-      });
-    }
 
     const alt = getAlternateServerAction();
     if (alt) {
@@ -2356,7 +2366,7 @@
 
   /**
    * Core playback controller reusing synchronous makeUrls() for Zoko/MegaPlay/Yenime
-   * and independent async lookup for AnimeSalt while enforcing strict session identity.
+   * and independent async lookup for AnimeSalt and Anikoto while enforcing strict session identity.
    */
   async function playEpisode(epNumber, route = null, server = null) {
     const anime = state.watch.anime;
@@ -2366,9 +2376,12 @@
     clearWatchTimers();
     hideServerNotice();
 
-    const ep = (epNumber === undefined || epNumber === null) ? 1 : Number(epNumber);
+    state.watch.activeSession = null;
+    const ep = Number(epNumber);
     const epExists = Number.isFinite(ep) && ep > 0 && state.watch.episodes.some((e) => e.number === ep);
     if (!epExists) {
+      $('playerFrame').src = 'about:blank';
+      setServerStatus('unavailable', 'Episode unavailable');
       showServerNotice(`Episode ${ep} is not released or unavailable for this title.`);
       showPlayerOverlay({
         title: 'Episode Unavailable',
@@ -2381,6 +2394,9 @@
     if (server) state.watch.server = server;
 
     const activeServer = state.watch.server;
+    if (activeServer === 'anikoto') {
+      state.watch.anikotoAudio = Storage.normalizeAnikotoAudio(state.watch.anikotoAudio);
+    }
     const activeAudio = state.watch.audio;
     state.watch.currentEpisode = ep;
 
@@ -2389,6 +2405,7 @@
 
     // Never silently substitute SUB when DUB is requested for track-specific servers
     if (!Providers.supportsAudio(activeServer, activeAudio)) {
+      $('playerFrame').src = 'about:blank';
       const dubServers = Providers.getServersForAudio('dub');
       state.watch.serverStatuses[statusKey] = 'unavailable';
       setServerStatus('unavailable', `${provider?.name || 'Server'} does not support ${activeAudio.toUpperCase()}`);
@@ -2425,11 +2442,13 @@
 
       const resolved = Providers.resolveServerUrl(urls, activeServer, state.watch.internalRoute, anime);
       if (!resolved.url) {
+        $('playerFrame').src = 'about:blank';
         const msgMap = {
           MISSING_MAL_ID: 'Alternate catalog mapping is unavailable for this title. Try another server.',
           UNAVAILABLE_AUDIO: `${provider?.name || 'Server'} does not support ${activeAudio.toUpperCase()}.`,
-          MISSING_METADATA: 'Anime metadata is incomplete.',
-          UNKNOWN_PROVIDER: 'Selected playback server is unrecognized.'
+          MISSING_METADATA: 'This server requires a valid anime ID and a supported episode number.',
+          UNKNOWN_PROVIDER: 'Selected playback server is unrecognized.',
+          INVALID_REQUEST: 'Invalid provider request.'
         };
         state.watch.serverStatuses[statusKey] = 'failed';
         setServerStatus('failed', 'Source unavailable');
@@ -2437,7 +2456,7 @@
         showPlayerOverlay({
           title: 'Playback Unavailable',
           message: msgMap[resolved.errorCode] || 'Unable to resolve playback stream.',
-          actions: buildErrorActions(false)
+          actions: buildErrorActions()
         });
         return;
       }
@@ -2451,7 +2470,9 @@
     }
 
     // Persist selected episode/preferences without marking episode watched
-    Storage.setLastSelectedEpisode(anime, ep, activeAudio, activeServer, buildWatchSeriesMeta());
+    if (activeServer !== 'anikoto') {
+      Storage.setLastSelectedEpisode(anime, ep, activeAudio, activeServer, buildWatchSeriesMeta());
+    }
 
     updateWatchEpisodeText(ep);
     ensureRangeForWatchEpisode(ep);
@@ -2466,15 +2487,16 @@
       route: state.watch.internalRoute,
       animeId: anime.id,
       episode: ep,
+      statusKey,
+      triedMal: false,
       expectedOrigin: provider.origin,
-      iframeLoaded: false,
-      awaitingResolve: Boolean(provider?.asyncResolve),
       endedHandled: false,
       connectTimeout: null,
       verifyTimeout: null
     };
     state.watch.activeSession = session;
 
+    session.phase = provider.asyncResolve ? 'resolving' : 'connecting';
     state.watch.serverStatuses[statusKey] = 'connecting';
     setServerStatus(
       'connecting',
@@ -2491,18 +2513,20 @@
         : (provider.multiAudio ? `Loading Episode ${ep}…` : `Loading Episode ${ep} (${activeAudio.toUpperCase()})…`)
     });
 
-    const frame = $('playerFrame');
+    const previousFrame = $('playerFrame');
     let targetEmbedUrl = syncResolvedUrl;
 
     if (provider?.asyncResolve) {
       // Clear previous frame cleanly so rapid switches cannot show stale playback while resolving
-      if (frame && frame.getAttribute('src') !== 'about:blank') {
-        frame.src = 'about:blank';
+      if (previousFrame.getAttribute('src') !== 'about:blank') {
+        previousFrame.src = 'about:blank';
       }
       const rController = new AbortController();
       state.watch.resolveController = rController;
 
-      const res = await Providers.resolveAnimeSalt(anime, ep, { signal: rController.signal });
+      const res = activeServer === 'anikoto'
+        ? await Providers.resolveAnikoto(anime, ep, { audio: state.watch.anikotoAudio, signal: rController.signal })
+        : await Providers.resolveAnimeSalt(anime, ep, { signal: rController.signal });
       if (rController.signal.aborted || state.watch.activeSession?.id !== sessionId) {
         return;
       }
@@ -2515,274 +2539,253 @@
           'MISSING_MAPPING',
           'MISSING_EPISODE_MAPPING',
           'CONFLICTING_MAPPING',
+          'MISMATCHED_IDENTITY',
           'EMBED_NOT_FOUND'
         ].includes(res?.errorCode);
+        if (res?.errorCode === 'EMBED_NOT_FOUND') session.phase = 'unavailable';
+        else session.phase = isUnavail ? 'mapping-error' : 'network-error';
         const stateName = isUnavail ? 'unavailable' : 'failed';
         const titleMap = {
-          MISSING_MAPPING: 'Not Mapped on AnimeSalt',
+          MISSING_MAPPING: `Not Mapped on ${provider.name}`,
           MISSING_EPISODE_MAPPING: 'Episode Outside Season Mapping',
-          CONFLICTING_MAPPING: 'Ambiguous AnimeSalt Mapping',
-          EMBED_NOT_FOUND: 'Episode Unavailable on AnimeSalt',
+          CONFLICTING_MAPPING: `Ambiguous ${provider.name} Mapping`,
+          EMBED_NOT_FOUND: `Episode Unavailable on ${provider.name}`,
           BACKEND_UNAVAILABLE: 'Local Resolver Required',
-          PROVIDER_TIMEOUT: 'AnimeSalt Timed Out'
+          PROVIDER_TIMEOUT: `${provider.name} Timed Out`
         };
-        const statusShort = isUnavail ? 'Unavailable on AnimeSalt' : 'AnimeSalt resolution failed';
+        const statusShort = isUnavail ? `Unavailable on ${provider.name}` : `${provider.name} resolution failed`;
         state.watch.serverStatuses[statusKey] = stateName;
         setServerStatus(stateName, statusShort);
         renderServerButtons();
         showPlayerOverlay({
-          title: titleMap[res?.errorCode] || 'AnimeSalt Unavailable',
+          title: titleMap[res?.errorCode] || `${provider.name} Unavailable`,
           message: res?.error || 'Could not resolve an authorized embed for this episode. Try another server.',
-          actions: buildErrorActions(false)
+          actions: buildErrorActions()
         });
         return;
       }
 
+      if (activeServer === 'anikoto') setAnikotoPlayerAudio(session, res.audio);
       session.expectedOrigin = res.embedOrigin || provider.origin;
-      session.awaitingResolve = false;
       targetEmbedUrl = res.url;
     }
 
     if (state.watch.activeSession?.id !== sessionId) return;
-
-    // Connection timeout if iframe fails to load within 12s
-    session.connectTimeout = setTimeout(() => {
-      if (state.watch.activeSession?.id !== sessionId || session.iframeLoaded) return;
-      state.watch.serverStatuses[statusKey] = 'failed';
-      setServerStatus('failed', `${provider.name} timed out`);
-      renderServerButtons();
-      showPlayerOverlay({
-        title: 'Server Connection Timed Out',
-        message: `${provider.name} did not respond in time. Try retrying or switching to another server.`,
-        actions: buildErrorActions(state.watch.internalRoute === 'anilist')
-      });
-    }, 12000);
-
-    frame.src = targetEmbedUrl;
+    mountPlayerFrame(session, targetEmbedUrl);
   }
 
-  function handlePlayerFrameLoad() {
-    const session = state.watch.activeSession;
-    const frameSrc = $('playerFrame')?.getAttribute('src') || '';
-    if (!session || session.awaitingResolve || !frameSrc || frameSrc === 'about:blank') return;
-    if (session.connectTimeout) {
-      clearTimeout(session.connectTimeout);
-      session.connectTimeout = null;
+  function setAnikotoPlayerAudio(session, audio) {
+    state.watch.audio = audio;
+    session.audio = audio;
+    Storage.setLastSelectedEpisode(state.watch.anime, session.episode, audio, 'anikoto', buildWatchSeriesMeta());
+    renderServerButtons();
+  }
+
+  async function switchAnikotoAudio(value) {
+    const watch = state.watch;
+    if (watch.server !== 'anikoto') return;
+    const mode = Storage.normalizeAnikotoAudio(value);
+    const current = watch.activeSession;
+    cancelPendingProviderResolution();
+    hideServerNotice();
+    if (!current?.frame || current.phase === 'failed' || current.phase === 'network-error') {
+      watch.anikotoAudio = mode;
+      return playEpisode(watch.currentEpisode, 'anilist', 'anikoto');
     }
-    session.iframeLoaded = true;
+    if (mode === current.audio || mode === watch.anikotoAudio) {
+      watch.anikotoAudio = mode;
+      renderServerButtons();
+      return;
+    }
 
+    // Keep the active iframe, its telemetry and its history until the replacement is verified.
+    const controller = new AbortController();
+    watch.resolveController = controller;
+    const result = await Providers.resolveAnikoto(watch.anime, current.episode, {
+      audio: mode, signal: controller.signal
+    });
+    if (controller.signal.aborted || watch.resolveController !== controller || watch.activeSession !== current) return;
+    watch.resolveController = null;
+    if (!result?.ok || !result.url) {
+      const message = result?.errorCode === 'EMBED_NOT_FOUND' && mode !== 'auto'
+        ? `Anikoto ${mode.toUpperCase()} is unavailable for episode ${current.episode}.`
+        : result?.error || 'Could not switch Anikoto audio.';
+      showServerNotice(message);
+      return;
+    }
+
+    watch.anikotoAudio = mode;
+    if (result.audio === current.audio) {
+      renderServerButtons();
+      return;
+    }
+    clearWatchTimers();
+    const session = {
+      id: ++watch.sessionCounter, server: current.server, route: current.route,
+      animeId: current.animeId, episode: current.episode, statusKey: current.statusKey,
+      expectedOrigin: current.expectedOrigin, endedHandled: false
+    };
+    watch.activeSession = session;
+    watch.serverStatuses[session.statusKey] = 'connecting';
+    setAnikotoPlayerAudio(session, result.audio);
+    mountPlayerFrame(session, result.url);
+  }
+
+  function mountPlayerFrame(session, targetEmbedUrl) {
+    const previousFrame = $('playerFrame');
     const provider = Providers.PROVIDERS[session.server];
-    const statusKey = provider?.multiAudio ? `${session.server}_multi` : `${session.server}_${session.audio}`;
 
+    // A new browsing context gives each session a unique postMessage source.
+    const frame = previousFrame.cloneNode(false);
+    session.frame = frame;
+    session.phase = 'connecting';
+    setServerStatus('connecting', `Connecting to ${provider.name}…`);
+    frame.addEventListener('load', () => handlePlayerFrameLoad(session), { once: true });
+    frame.addEventListener('error', () => connectionFailed(session), { once: true });
+    session.connectTimeout = setTimeout(() => connectionFailed(session), 12000);
+    frame.src = targetEmbedUrl;
+    previousFrame.replaceWith(frame);
+  }
+
+  function connectionFailed(session) {
+    if (session !== state.watch.activeSession || session.phase !== 'connecting') return;
+    if (tryMal(session)) return;
+    session.phase = 'network-error';
+    state.watch.serverStatuses[session.statusKey] = 'failed';
+    setServerStatus('failed', 'Player connection failed');
+    renderServerButtons();
+    showPlayerOverlay({
+      title: 'Connection Failed',
+      message: 'The player did not respond. Retry or switch servers.',
+      actions: buildErrorActions()
+    });
+  }
+
+  function handlePlayerFrameLoad(session) {
+    if (session !== state.watch.activeSession || !['connecting', 'network-error'].includes(session.phase)) return;
+    clearTimeout(session.connectTimeout);
+    const provider = Providers.PROVIDERS[session.server];
+    session.phase = 'unverified';
+    hidePlayerOverlay();
+    state.watch.serverStatuses[session.statusKey] = 'idle';
+    setServerStatus('idle', `${provider.name} frame loaded · playback unverified`);
+    renderServerButtons();
     if (session.server === 'zoko') {
-      Providers.postZokoCommand($('playerFrame'), {
+      Providers.postZokoCommand(session.frame, {
         type: 'fullscreen',
         active: document.fullscreenElement === $('playerFrameWrap')
       });
     }
-
-    if (provider?.supports?.telemetry) {
-      // Do not assume playback succeeded just from iframe load; wait for player ready/play/error telemetry
-      hidePlayerOverlay();
-      if (state.watch.serverStatuses[statusKey] === 'connecting') {
-        setServerStatus('connecting', `${provider.name} frame loaded — initializing…`);
+    // A silent document may be an HTTP 200 error or a player awaiting user input.
+    session.verifyTimeout = setTimeout(() => {
+      if (session !== state.watch.activeSession || session.phase !== 'unverified') return;
+      if (['zoko', 'megaplay'].includes(session.server) && tryMal(session)) return;
+      if (canTryMal(session)) {
+        showServerNotice('No player response. If playback has not started, try the alternate ID.', [
+          { label: 'Try Alternate Source', onClick: () => tryMal(session) }
+        ]);
       }
-      session.verifyTimeout = setTimeout(() => {
-        if (state.watch.activeSession?.id !== session.id) return;
-        if (state.watch.serverStatuses[statusKey] === 'connecting') {
-          state.watch.serverStatuses[statusKey] = 'loaded';
-          setServerStatus('loaded', `${provider.name} loaded — awaiting player response`);
-          renderServerButtons();
-        }
-      }, 7000);
-    } else {
-      // Providers without postMessage telemetry: reflect honestly that frame loaded (unverified playback)
-      hidePlayerOverlay();
-      state.watch.serverStatuses[statusKey] = 'loaded';
-      setServerStatus('loaded', `${provider?.name || 'Player'} loaded (external controls)`);
-      renderServerButtons();
-    }
+    }, 7000);
   }
 
   function handlePlayerMessage(event) {
-    const frame = $('playerFrame');
     const session = state.watch.activeSession;
-    if (!frame || !frame.contentWindow || !session) return;
-    if (event.source !== frame.contentWindow) return;
-
+    const frame = $('playerFrame');
+    if (!session || !frame?.contentWindow || session.frame !== frame ||
+        event.source !== frame.contentWindow || event.origin !== session.expectedOrigin ||
+        session.endedHandled || session.phase === 'failed') return;
     const parsed = Providers.parseProviderMessage(event, session.server);
     if (!parsed) return;
+    const msg = parsed.data;
+    const provider = Providers.PROVIDERS[session.server];
 
-    if (session.verifyTimeout) {
+    function updateStatus(phase, message) {
+      clearTimeout(session.connectTimeout);
       clearTimeout(session.verifyTimeout);
-      session.verifyTimeout = null;
+      hideServerNotice();
+      hidePlayerOverlay();
+      session.phase = phase;
+      state.watch.serverStatuses[session.statusKey] = phase;
+      setServerStatus(phase, message);
+      renderServerButtons();
     }
 
-    const provider = Providers.PROVIDERS[session.server];
-    const statusKey = `${session.server}_${session.audio}`;
-    const msg = parsed.data || {};
-
-    if (parsed.provider === 'zoko') {
-      switch (parsed.type) {
-        case 'ready':
-          state.watch.serverStatuses[statusKey] = 'ready';
-          setServerStatus('ready', `${provider.name} ready`);
-          renderServerButtons();
-          hidePlayerOverlay();
+    switch (parsed.type) {
+      case 'ready':
+        if (!session.started) updateStatus('ready', `${provider.name} ready`);
+        if (session.server === 'zoko') {
           Providers.postZokoCommand(frame, {
-            type: 'fullscreen',
-            active: document.fullscreenElement === $('playerFrameWrap')
+            type: 'fullscreen', active: document.fullscreenElement === $('playerFrameWrap')
           });
-          break;
-        case 'play':
-          state.watch.serverStatuses[statusKey] = 'playing';
-          setServerStatus('playing', `Playing on ${provider.name}`);
-          renderServerButtons();
-          hidePlayerOverlay();
-          break;
-        case 'pause':
-          state.watch.serverStatuses[statusKey] = 'ready';
-          setServerStatus('ready', `Paused · ${provider.name}`);
-          renderServerButtons();
-          break;
-        case 'time':
-        case 'watching-log': {
-          const pos = Number(msg.position ?? msg.currentTime ?? 0);
-          const dur = Number(msg.duration ?? 0);
-          if (state.watch.serverStatuses[statusKey] !== 'playing') {
-            state.watch.serverStatuses[statusKey] = 'playing';
-            setServerStatus('playing', `Playing on ${provider.name}`);
-            renderServerButtons();
-          }
-          if (pos >= 5 && dur > 0) {
-            Storage.recordPlaybackProgress(
-              state.watch.anime,
-              session.episode,
-              pos,
-              dur,
-              session.audio,
-              session.server,
-              buildWatchSeriesMeta()
-            );
-          }
-          break;
         }
-        case 'skipped':
-          showSkipToast(`Auto-skipped ${msg.name || 'segment'}`);
-          break;
-        case 'ended':
-        case 'complete':
-          if (session.endedHandled) break;
-          session.endedHandled = true;
-          Storage.markEpisodeCompleted(state.watch.anime, session.episode, session.audio, session.server, buildWatchSeriesMeta());
-          renderWatchEpisodesList(
-            state.watch.currentRange ? state.watch.currentRange.episodes : state.watch.episodes,
-            state.watch.currentEpisode
-          );
-          if (Storage.getPrefs().autoNext && msg.auto_next !== false) {
-            triggerAutoNextCountdown();
-          }
-          break;
-        case 'fullscreen': {
-          const wrap = $('playerFrameWrap');
-          if (msg.request === 'enter' && wrap && !document.fullscreenElement) {
-            wrap.requestFullscreen?.().then(
-              () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: document.fullscreenElement === wrap }),
-              () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: false })
-            );
-          } else if (msg.request === 'exit' && document.fullscreenElement) {
-            document.exitFullscreen?.().then(
-              () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: false }),
-              () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: document.fullscreenElement === wrap })
-            );
-          }
-          break;
+        break;
+      case 'play':
+        session.started = true;
+        session.paused = false;
+        updateStatus('playing', `Playing on ${provider.name}`);
+        break;
+      case 'pause':
+        session.paused = true;
+        updateStatus('ready', `Paused · ${provider.name}`);
+        break;
+      case 'seek':
+      case 'timeupdate':
+      case 'time':
+      case 'watching-log': {
+        const numericTime = value => typeof value === 'number' || (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value)) ? Number(value) : NaN;
+        const pos = numericTime(msg.position ?? msg.currentTime ?? msg.time);
+        const dur = numericTime(msg.duration);
+        if (!Number.isFinite(pos) || pos <= 0 || !Number.isFinite(dur) || dur < pos) return;
+        if (parsed.type !== 'seek' && !session.paused && !session.started) {
+          session.started = true;
+          updateStatus('playing', `Playing on ${provider.name}`);
         }
-        case 'error': {
-          state.watch.serverStatuses[statusKey] = 'failed';
-          setServerStatus('failed', `${provider.name} playback error`);
-          renderServerButtons();
-          const isSandboxed = msg.reason === 'sandboxed';
-          showPlayerOverlay({
-            title: isSandboxed ? 'Embedding Blocked' : 'Playback Error',
-            message: isSandboxed
-              ? 'This embedded player refuses to run in a sandboxed container.'
-              : (msg.message || 'ZokoAnime could not play this episode. Try another server or alternate source.'),
-            actions: buildErrorActions(session.route === 'anilist')
-          });
-          break;
+        const second = Math.floor(pos);
+        if (pos >= 5 && session.started && session.savedSecond !== second) {
+          session.savedSecond = second;
+          Storage.recordPlaybackProgress(state.watch.anime, session.episode, pos, dur,
+            session.audio, session.server, buildWatchSeriesMeta());
         }
+        break;
       }
-    } else if (parsed.provider === 'megaplay') {
-      const saveMegaProgress = (pos, dur) => {
-        if (state.watch.serverStatuses[statusKey] !== 'playing') {
-          state.watch.serverStatuses[statusKey] = 'playing';
-          setServerStatus('playing', `Playing on ${provider.name}`);
-          renderServerButtons();
-          hidePlayerOverlay();
-        }
-        if (pos >= 5 && dur > 0) {
-          Storage.recordPlaybackProgress(
-            state.watch.anime,
-            session.episode,
-            pos,
-            dur,
-            session.audio,
-            session.server,
-            buildWatchSeriesMeta()
+      case 'ended':
+      case 'complete':
+        // An isolated completion event is not evidence of watched playback.
+        if (!session.started) return;
+        session.endedHandled = true;
+        updateStatus('ready', `${provider.name} · Episode finished`);
+        Storage.markEpisodeCompleted(state.watch.anime, session.episode, session.audio, session.server, buildWatchSeriesMeta());
+        renderWatchEpisodesList(state.watch.currentRange?.episodes || state.watch.episodes, session.episode);
+        if (Storage.getPrefs().autoNext && msg.auto_next !== false) triggerAutoNextCountdown();
+        break;
+      case 'error': {
+        const blocked = msg.reason === 'sandboxed';
+        if (!blocked && tryMal(session)) return;
+        updateStatus('failed', `${provider.name} playback error`);
+        showPlayerOverlay({
+          title: blocked ? 'Embedding Blocked' : 'Playback Error',
+          message: blocked ? 'The player blocked embedding.' : `${provider.name} could not play this episode.`,
+          actions: buildErrorActions()
+        });
+        break;
+      }
+      case 'skipped':
+        showSkipToast(`Auto-skipped ${msg.name || 'segment'}`);
+        break;
+      case 'fullscreen': {
+        const wrap = $('playerFrameWrap');
+        if (msg.request === 'enter' && wrap && !document.fullscreenElement) {
+          wrap.requestFullscreen?.().then(
+            () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: document.fullscreenElement === wrap }),
+            () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: false })
+          );
+        } else if (msg.request === 'exit' && document.fullscreenElement) {
+          document.exitFullscreen?.().then(
+            () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: false }),
+            () => Providers.postZokoCommand(frame, { type: 'fullscreen', active: document.fullscreenElement === wrap })
           );
         }
-      };
-
-      switch (parsed.type) {
-        case 'time': {
-          const pos = Number(msg.time ?? msg.currentTime ?? 0);
-          const dur = Number(msg.duration ?? 0);
-          saveMegaProgress(pos, dur);
-          break;
-        }
-        case 'watching-log': {
-          const pos = Number(msg.currentTime ?? msg.time ?? 0);
-          const dur = Number(msg.duration ?? 0);
-          saveMegaProgress(pos, dur);
-          break;
-        }
-        case 'complete':
-          if (session.endedHandled) break;
-          session.endedHandled = true;
-          Storage.markEpisodeCompleted(state.watch.anime, session.episode, session.audio, session.server, buildWatchSeriesMeta());
-          renderWatchEpisodesList(
-            state.watch.currentRange ? state.watch.currentRange.episodes : state.watch.episodes,
-            state.watch.currentEpisode
-          );
-          if (Storage.getPrefs().autoNext) {
-            triggerAutoNextCountdown();
-          }
-          break;
-        case 'error': {
-          const errDetail = typeof msg.message === 'string'
-            ? msg.message
-            : (typeof msg.error === 'string' ? msg.error : '');
-          const malKey = `${session.animeId}_${session.episode}_${session.audio}_${session.server}`;
-          const isMappingFailure = /mapping|not\s*found|unmapped|not\s*synced|unavailable/i.test(errDetail);
-
-          if (session.route === 'anilist' && isMappingFailure && state.watch.anime?.idMal && !state.watch.triedMalKeys.has(malKey)) {
-            state.watch.triedMalKeys.add(malKey);
-            showToast('MegaPlay AniList mapping unavailable — trying alternate source');
-            playEpisode(session.episode, 'mal', session.server);
-            break;
-          }
-
-          state.watch.serverStatuses[statusKey] = 'failed';
-          setServerStatus('failed', `${provider.name} playback error`);
-          renderServerButtons();
-          showPlayerOverlay({
-            title: 'Playback Error',
-            message: errDetail || 'MegaPlay could not load this episode. Try retrying or switching servers.',
-            actions: buildErrorActions(session.route === 'anilist')
-          });
-          break;
-        }
+        break;
       }
     }
   }
@@ -3319,6 +3322,7 @@
       btn.classList.toggle('active', btn.dataset.prefZokoTrack === prefs.zokoTrack);
     });
     $('prefServerSelect').value = prefs.preferredServer;
+    $('prefAnikotoAudio').value = prefs.anikotoAudio;
     $('prefAutoPlay').checked = Boolean(prefs.autoPlay);
     $('prefAutoNext').checked = Boolean(prefs.autoNext);
     $('prefAutoSkip').checked = Boolean(prefs.autoSkip);
@@ -3350,7 +3354,6 @@
       }
     });
 
-    $('playerFrame').addEventListener('load', handlePlayerFrameLoad);
 
     // Mobile nav drawer
     $('mobileMenuBtn').addEventListener('click', (e) => {
@@ -3504,11 +3507,16 @@
     });
 
     const handleAudioPreferenceChange = (nextAudio) => {
+      if (state.watch.server === 'anikoto') {
+        switchAnikotoAudio(nextAudio);
+        return;
+      }
       if (state.watch.audio === nextAudio) return;
       state.watch.audio = nextAudio;
       Storage.updatePrefs({ preferredAudio: nextAudio });
 
       if (Providers.PROVIDERS[state.watch.server]?.multiAudio) {
+        if (state.watch.activeSession) state.watch.activeSession.audio = nextAudio;
         if (state.watch.anime) {
           Storage.setLastSelectedEpisode(state.watch.anime, state.watch.currentEpisode, nextAudio, state.watch.server, buildWatchSeriesMeta());
         }
@@ -3520,6 +3528,7 @@
       playEpisode(state.watch.currentEpisode, 'anilist', state.watch.server);
     };
 
+    $('audioAutoBtn').addEventListener('click', () => switchAnikotoAudio('auto'));
     $('audioSubBtn').addEventListener('click', () => handleAudioPreferenceChange('sub'));
     $('audioDubBtn').addEventListener('click', () => handleAudioPreferenceChange('dub'));
 
@@ -3656,6 +3665,12 @@
       });
     });
 
+    $('prefAnikotoAudio').addEventListener('change', (event) => {
+      const mode = Storage.normalizeAnikotoAudio(event.target.value);
+      Storage.updatePrefs({ anikotoAudio: mode });
+      event.target.value = mode;
+    });
+
     $('prefServerSelect').addEventListener('change', (e) => {
       const server = e.target.value;
       Storage.updatePrefs({ preferredServer: server });
@@ -3736,7 +3751,7 @@
 
   // Expose makeUrls & playEpisode cleanly for regression verification & integration
   global.makeUrls = function (animeArg, epArg, optionsArg) {
-    return Providers.makeUrls(animeArg || state.watch.anime, epArg || state.watch.currentEpisode, optionsArg || {
+    return Providers.makeUrls(animeArg || state.watch.anime, epArg ?? state.watch.currentEpisode, optionsArg || {
       audio: state.watch.audio,
       zokoTrack: state.watch.zokoTrack,
       autoPlay: Storage.getPrefs().autoPlay,

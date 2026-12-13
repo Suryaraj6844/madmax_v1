@@ -1,0 +1,41 @@
+MADMAX — ALL-PROVIDER HARDENING
+
+Scope: local adapter contracts, request/response validation, cancellation,
+player-state integrity, server validation, and regression coverage. Existing
+provider route formats, UI design, six reviewed Anikoto placements, and both
+catalog datasets are preserved. Builds on the Anikoto fixed edition.
+
+Changes:
+- ZokoAnime, MegaPlay and Yenime: shared positive ID/episode validation,
+  release boundaries, explicit route and expected-host validation, valid audio modes.
+- AnimeSalt and Anikoto: reject malformed success responses, wrong identities,
+  unexpected player destinations and stale/cancelled responses.
+- AnimeSalt: use an HTML parser to reject spoofed/ambiguous iframe declarations;
+  validate mapping evidence and local requests; handle missing curl explicitly.
+  Restrict embed host to the configured ravok.buzz origin. Other hosts are
+  rejected unless deliberately reviewed and configured in a future revision.
+- Anikoto: retain the previous identity-engine fixes and strict MAL/audio handling.
+- Shared watch controller: reject malformed time telemetry and isolated completion
+  events before playback starts. Existing player UI and provider routes remain.
+- Local HTTP server: reject repeated API parameters and restrict static GET/HEAD
+  to public application files and assets.
+
+Verification:
+- Python offline unit tests: 108/108 passed.
+- JavaScript unit tests: 14/14 passed (5 existing + 9 new).
+- Local HTTP smoke checks: 8/8 passed.
+- AnimeSalt mapping validation: 538 verified, 0 rejected.
+- Anikoto catalog: 9,949 records; identical SHA-256
+  2aee8a7b7bb56653a7223beae6ce9b624d6a1f3cada79453bcbe5d4d432e16d9.
+- Browser integration tests: not verified in this container; timeout observed.
+- No live third-party playback checks, provider coverage measurements or changes
+  to raw mapping data. Compatibility of live upstream responses remains unverified.
+
+Run from this directory:
+  bash start.sh
+  PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest -v test_providers test_anikoto_identity test_anikoto_resilience test_provider_hardening
+  node --test providers.test.js providers.hardening.test.js
+  python3 -B validate_mapping.py
+
+Use a separate directory when extracting this ZIP to avoid overwriting local work.
+Only use playback services and content for which you have appropriate permission.

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "observed": "2026-12-13",
+  "sources": ["https://graphql.anilist.co", "https://animesalt.cx/series/a-wild-last-boss-appeared/"],
+  "scope": "Minimal replay of observed public metadata. Markup is synthetic. No media URLs or playback claims.",
+  "media": {
+    "id": 204389, "idMal": 63140, "type": "ANIME",
+    "title": {"english": "A Wild Last Boss Appeared! Season 2", "romaji": "Yasei no Last Boss ga Arawareta! 2nd Season"},
+    "format": "ONA", "status": "FINISHED", "episodes": 12,
+    "startDate": {"year": 2026, "month": 9, "day": 26},
+    "relations": {"edges": [{"relationType": "PREQUEL", "node": {"id": 180523, "type": "ANIME"}}]}
+  },
+  "provider": {
+    "slug": "a-wild-last-boss-appeared", "title": "A Wild Last Boss Appeared!", "year": 2025,
+    "seasons": [[1, 1, 12, 12], [2, 1, 9, 9]], "latest": "2x9"
+  }
+}

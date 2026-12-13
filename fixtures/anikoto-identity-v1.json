@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "provenance": "Synthetic cross-path replay. The baseline statuses were observed locally before the shared policy was introduced. No provider playback or availability claims.",
+  "paths": ["ani", "pair", "fallback", "stale", "duplicate", "duplicate-ani"],
+  "authority": {
+    "id": 991001, "idMal": 881001, "format": "TV", "episodes": 2, "season": "SPRING",
+    "startDate": {"year": 2024, "month": 4, "day": 6},
+    "title": {"english": "Atlas Season 2", "romaji": "Atlas"},
+    "synonyms": ["Map & Compass 2nd Season", "Atlas"]
+  },
+  "provider": {
+    "title": "Atlas 2nd Season", "year": "2024", "season": "spring", "episodes": "2",
+    "terms_by_type": {"type": ["TV"]}, "aired": "Apr 6, 2024 to Jun 2, 2024"
+  },
+  "replays": [
+    {"input": {"provider": {"title": "Other"}}, "baseline": [200, 200, 409, 409, 409, 409], "accept": false},
+    {"input": {"numbers": [1, 2, 3], "episode": "3"}, "baseline": [200, 200, 409, 409, 200, 200], "accept": false},
+    {"input": {"provider": {"terms_by_type": {"type": ["ONA"]}}}, "baseline": [200, 409, 409, 409, 409, 409], "accept": true},
+    {"input": {"provider": {"title": "Map &amp; Compass Season 2"}}, "baseline": [200, 200, 409, 409, 200, 200], "accept": true}
+  ]
+}

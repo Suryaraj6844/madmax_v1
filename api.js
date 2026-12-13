@@ -619,7 +619,7 @@
     // Parse streamingEpisodes into {number, item} pairs (used only for titles/thumbnails)
     const streaming = [];
     if (Array.isArray(media.streamingEpisodes)) {
-      media.streamingEpisodes.forEach((item, index) => {
+      media.streamingEpisodes.forEach((item) => {
         let epNum = null;
         const titleMatch = item.title?.match(/(?:Episode|Session|Ep\.?|Act)\s*(\d+(?:\.\d+)?)/i);
         if (titleMatch) {
@@ -632,7 +632,7 @@
           const leadMatch = item.title?.match(/^(\d+(?:\.\d+)?)\b/);
           if (leadMatch) epNum = parseFloat(leadMatch[1]);
         }
-        if (epNum === null) epNum = index + 1;
+        if (epNum === null) return;
         streaming.push({ number: epNum, item });
       });
     }
@@ -662,17 +662,15 @@
       return episodes;
     }
 
-    // 3) Unknown count -> fall back to streaming list, re-based so it starts at episode 1
+    // 3) Unknown count -> fall back to streaming list, preserving explicit provider numbers
     if (streaming.length > 0) {
       const map = new Map();
       streaming.forEach((s) => {
         if (!map.has(s.number)) map.set(s.number, s.item);
       });
       const sorted = Array.from(map.keys()).sort((a, b) => a - b);
-      const offset = sorted[0] > 1 ? sorted[0] - 1 : 0;
-      return sorted.map((n) => {
-        const info = map.get(n);
-        const num = n - offset;
+      return sorted.map((num) => {
+        const info = map.get(num);
         return {
           id: num,
           number: num,

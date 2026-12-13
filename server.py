@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Minimal local static server and authorized AnimeSalt episode-to-embed resolver for MADMAX.
-Uses Python stdlib only (no third-party packages).
+MADMAX static server and authorized AnimeSalt and Anikoto iframe resolvers.
+Uses Python stdlib and curl.
 AnimeSalt mapping schema and dataset adapted from Zenkai (MIT License, Copyright (c) 2026 Nyyrox).
 """
 
@@ -12,155 +12,335 @@ import os
 import re
 import socket
 import socketserver
+import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
-import urllib.request
+from decimal import Decimal
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
+
+import anikoto
+import anikoto_identity as identity
+import animesalt
 
 BASE_DIR = Path(__file__).resolve().parent
 MAPPING_PATH = BASE_DIR / "anime-mapping.json"
 ANIMESALT_BASE = "https://animesalt.cx"
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
-)
-
 CACHE_TTL_SECONDS = 1800
+ANIKOTO_NEGATIVE_TTL = 60
 CACHE_MAX_ITEMS = 500
 UPSTREAM_TIMEOUT_SECONDS = 8.0
 
-SLUG_RE = re.compile(r"^[a-z0-9%._-]+$", re.I)
-OPT0_RE = re.compile(r'<div[^>]+id=["\'](?:options?|opt)-0["\'][^>]*>([\s\S]*?)</div>', re.I)
-IFRAME_RE = re.compile(r"<iframe\b[^>]*>", re.I)
-DATA_SRC_RE = re.compile(r'data-src=["\']([^"\']+)["\']', re.I)
-SRC_RE = re.compile(r'\bsrc=["\']([^"\']+)["\']', re.I)
-RAVOK_HOST_RE = re.compile(r"^(?:[a-z0-9-]+\.)?ravok\.[a-z]{2,}$", re.I)
+# Only the currently configured player host is accepted. New hosts require
+# explicit review and corresponding frontend configuration.
+PUBLIC_FILES = frozenset({"index.html", "style.css", "api.js", "app.js", "series.js", "storage.js", "providers.js"})
+PUBLIC_ASSETS = frozenset(p.name for p in (BASE_DIR / "assets").iterdir() if p.is_file())
 
 _CACHE_LOCK = threading.Lock()
 _EMBED_CACHE = {}
 _MAPPING_LOCK = threading.Lock()
 _MAPPING_INDEX = None
+_SALT_CATALOG = None
+_ANIKOTO_CACHE = {}
+_NON_ANIME = set(json.loads((BASE_DIR / "mapping-unresolved.json").read_text())["nonAnimeIds"])
 
 
-def _normalize_slug_tokens(raw_text):
-    decoded = unquote(str(raw_text or "")).lower()
-    cleaned = re.sub(r"[^a-z0-9]+", " ", decoded).strip()
-    return [tok for tok in cleaned.split() if tok]
+# Coalesce concurrent identical misses without holding the cache lock during I/O.
+_FETCH_LOCKS = [threading.Lock() for _ in range(64)]
 
 
-def _canonical_slug_identity(salt_id):
-    return unquote(str(salt_id or "")).strip().lower()
+def _cached_anikoto(key, fetch):
+    with _FETCH_LOCKS[hash(key) % len(_FETCH_LOCKS)]:
+        with _CACHE_LOCK:
+            hit = _ANIKOTO_CACHE.get(key)
+            if hit:
+                ttl = ANIKOTO_NEGATIVE_TTL if hit[1] is None else CACHE_TTL_SECONDS
+                if time.monotonic() - hit[0] < ttl:
+                    return hit[1]
+        data = fetch()
+        with _CACHE_LOCK:
+            _ANIKOTO_CACHE.pop(key, None)
+            if len(_ANIKOTO_CACHE) >= 64:
+                del _ANIKOTO_CACHE[next(iter(_ANIKOTO_CACHE))]
+            _ANIKOTO_CACHE[key] = (time.monotonic(), data)
+        return data
 
 
-def normalize_mapping_index(raw_pairs):
-    """
-    Loads raw JSON (key, value) pairs into a whitespace-normalized mapping index
-    while detecting duplicate-key merges and per-startEpisode conflicts.
-    """
-    merged_by_id = {}
-    whitespace_keys = []
-    duplicate_keys = []
+def anikoto_get(path):
+    def fetch():
+        data = anikoto.request(path)["data"]
+        if not isinstance(data["anime"], dict) or not isinstance(data["episodes"], list):
+            raise ValueError("Invalid Anikoto series")
+        return data
 
-    for raw_key, raw_val in raw_pairs:
-        raw_str = str(raw_key)
-        clean_key = raw_str.strip()
-        if not clean_key:
-            continue
-        if raw_str != clean_key:
-            whitespace_keys.append(raw_str)
+    return _cached_anikoto(path, fetch)
 
-        entries = raw_val if isinstance(raw_val, list) else ([raw_val] if isinstance(raw_val, dict) else [])
-        valid_entries = []
-        for entry in entries:
-            if not isinstance(entry, dict):
-                continue
-            salt_id = str(entry.get("saltId") or "").strip()
-            if not salt_id or not SLUG_RE.match(urllib.parse.quote(salt_id, safe="%-._~")):
-                continue
-            start_ep_raw = entry.get("startEpisode", 1)
+
+def episode_number(value):
+    text = str(value)
+    if re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,16})?", text):
+        return Decimal(text)
+    return None
+
+
+def _anikoto_identity(ani, mal, *, reverse=False):
+    def fetch():
+        media = anikoto.request_mal_identity(mal) if reverse else anikoto.request_anilist_identity(ani)
+        return identity.Identity.from_media(media) if media is not None else None
+
+    key = ("mal", mal) if reverse else ("ani", ani)
+    evidence = _cached_anikoto(key, fetch)
+    if evidence is None:
+        raise identity.Rejected("CONFLICTING_MAPPING", "No unique AniList anime matches this ID.")
+    if evidence.ani != ani or (mal and evidence.mal != mal):
+        raise identity.Rejected("MISMATCHED_IDENTITY", "The requested IDs refer to different anime editions.")
+    return evidence
+
+
+def _anikoto_episode(ani, mal, number):
+    """Resolve one exact episode against one index snapshot and one authoritative record."""
+    placement = anikoto.PLACEMENTS.get(ani)
+    target = number
+    if placement:
+        if not placement.first <= number <= placement.last or number % 1:
+            raise identity.Rejected("MISSING_EPISODE_MAPPING", "Episode outside this Anikoto season.", 404)
+        if mal and mal != placement.local_mal:
+            raise identity.Rejected("MISMATCHED_IDENTITY", "Anikoto season ID mismatch.")
+        target += placement.offset
+        candidates = [identity.Candidate(placement.series, placement.upstream_ani, placement.upstream_mal)]
+        evidence = _anikoto_identity(ani, mal) if mal else None
+    else:
+        index = anikoto.catalog()
+        candidates = identity.candidates(index, ani, mal)
+        direct = any(row.ani == ani for row in candidates)
+        # A direct AniList match does not depend on reverse MAL uniqueness.
+        # A pure fallback still needs a unique reverse cross-reference.
+        evidence = _anikoto_identity(ani, mal, reverse=bool(mal and not direct))
+        if not mal and evidence.mal:
+            candidates = identity.candidates(index, ani, evidence.mal)
+        direct_rows = [row for row in candidates if row.ani == ani]
+        if direct_rows:
+            # Explicitly different AniList tags in a shared-MAL group cannot
+            # corroborate the requested direct edition. Do not query or fetch
+            # them merely because the reverse link is shared.
+            candidates = [row for row in candidates if row.ani in (ani, None)]
+        if any(row.ani != ani for row in candidates) and (direct or not mal):
+            # Mixed groups can include distinct AniList entries sharing a MAL
+            # ID. They cannot displace a verified direct edition unless the
+            # reverse link independently corroborates this exact identity.
             try:
-                start_ep = max(1, int(start_ep_raw if start_ep_raw is not None else 1))
-            except (TypeError, ValueError):
+                reverse = _anikoto_identity(ani, evidence.mal, reverse=True)
+                if reverse != evidence:
+                    raise identity.Rejected("CONFLICTING_MAPPING", "AniList metadata changed during lookup.")
+            except identity.Rejected:
+                if not direct_rows:
+                    raise
+                candidates = direct_rows
+
+    duplicate = len(candidates) > 1
+    if evidence and evidence.episodes and number > evidence.episodes:
+        # Preserve the existing MAL fallback error contract.
+        if not placement and not duplicate and candidates[0].ani != ani:
+            raise identity.Rejected("MISMATCHED_IDENTITY", "Episode exceeds the verified MAL edition.")
+        raise identity.Rejected("MISSING_EPISODE_MAPPING", "Episode outside the verified anime range.", 404)
+
+    available = []
+    matched = False
+    inconclusive = False
+    for candidate in candidates:
+        series = anikoto_get(f"/series/{candidate.series}")
+        try:
+            reason = identity.check_series(candidate, series, evidence, placement=placement, duplicate=duplicate)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            if placement:
+                raise
+            if not duplicate:
+                raise identity.Rejected("CONFLICTING_MAPPING", "Malformed provider identity evidence.") from exc
+            inconclusive = True
+            continue
+        except identity.Rejected:
+            if not duplicate:
+                raise
+            inconclusive = True
+            continue
+        if reason:
+            if not duplicate:
+                raise identity.Rejected("MISMATCHED_IDENTITY", f"Anikoto identity mismatch ({reason}).")
+            continue
+        matched = True
+        count = anikoto.upstream_optional_id(series["anime"].get("episodes"))
+        if count and target > count:
+            continue
+        episodes = [row for row in series["episodes"] if episode_number(row.get("number")) == target]
+        if len(episodes) > 1:
+            raise identity.Rejected("MISSING_EPISODE_MAPPING", "Duplicate episode numbers on Anikoto.", 404)
+        if episodes:
+            available.append((candidate.series, target, episodes[0]))
+
+    if inconclusive:
+        raise identity.Rejected("CONFLICTING_MAPPING", "A candidate has inconclusive identity evidence.")
+    if not matched:
+        raise identity.Rejected("CONFLICTING_MAPPING", "No Anikoto edition corroborates the anime identity.")
+    if not available:
+        raise identity.Rejected("MISSING_EPISODE_MAPPING", "No matching episode on Anikoto.", 404)
+    if len(available) != 1:
+        raise identity.Rejected("CONFLICTING_MAPPING", "Several Anikoto editions match this episode.")
+    return available[0]
+
+
+def resolve_anikoto_episode(anilist_id, episode, audio, mal_id=""):
+    def failure(status, code, message):
+        return status, {"success": False, "errorCode": code, "error": message}
+
+    number = episode_number(episode)
+    try:
+        ani = anikoto.positive(anilist_id)
+        mal = anikoto.upstream_optional_id(mal_id)
+        if audio not in ("auto", "sub", "dub") or not number:
+            raise ValueError
+    except ValueError:
+        return failure(400, "INVALID_REQUEST", "Invalid anime ID, episode or player selection.")
+    if ani in _NON_ANIME:
+        return failure(400, "INVALID_REQUEST", "Expected an anime entry.")
+    try:
+        series_id, target, row = _anikoto_episode(ani, mal, number)
+        # Prefer the native DUB player in auto mode. Both labels describe embeds,
+        # not the list of languages available inside the player.
+        choices = ("dub", "sub") if audio == "auto" else (audio,)
+        for selected in choices:
+            embed = (row.get("embed_url") or {}).get(selected)
+            if not isinstance(embed, str):
                 continue
-
-            season_raw = entry.get("season", 1)
-            season = None
-            if season_raw is not None:
-                try:
-                    season = int(season_raw)
-                except (TypeError, ValueError):
-                    season = None
-
-            offset = None
-            if entry.get("episodeOffset") is not None:
-                try:
-                    offset = int(entry.get("episodeOffset"))
-                except (TypeError, ValueError):
-                    offset = None
-
-            valid_entries.append({
-                "saltId": salt_id,
-                "season": season,
-                "startEpisode": start_ep,
-                "episodeOffset": offset,
-            })
-
-        if clean_key in merged_by_id:
-            duplicate_keys.append(clean_key)
-            merged_by_id[clean_key].extend(valid_entries)
+            match = re.fullmatch(rf"https://megaplay\.buzz/stream/s-2/([0-9]+)/{selected}", embed)
+            if match and str(row.get("episode_embed_id", match[1])) == match[1]:
+                break
         else:
-            merged_by_id[clean_key] = valid_entries
+            label = "player" if audio == "auto" else f"{audio.upper()} player"
+            return failure(404, "EMBED_NOT_FOUND", f"No supported Anikoto {label} for this episode.")
+    except identity.Rejected as exc:
+        return failure(exc.status, exc.code, str(exc))
+    except anikoto.RateLimited:
+        return failure(503, "RATE_LIMITED", "Anikoto requests are paused. Try again later.")
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return failure(504, "PROVIDER_TIMEOUT", "Anikoto lookup timed out. Please retry or switch servers.")
+    except FileNotFoundError:
+        return failure(503, "BACKEND_UNAVAILABLE", "The Anikoto resolver requires curl on the server.")
+    except subprocess.CalledProcessError:
+        return failure(502, "PROVIDER_UPSTREAM_ERROR", "Anikoto is temporarily unavailable.")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return failure(502, "PROVIDER_UPSTREAM_ERROR", "Anikoto returned an invalid response.")
 
+    return 200, {
+        "success": True,
+        "embedUrl": embed,
+        "mapping": {"anilistId": ani, "episode": float(number), "audio": selected,
+                    "seriesId": series_id, "mappedEpisode": float(target)},
+    }
+
+
+def _canonical_slug_identity(slug):
+    return unquote(slug).casefold()
+
+
+def normalize_mapping_index(raw_pairs, evidence=None):
+    """Reject an entire identity on any ambiguous local or provider range."""
+    by_id = {}
     conflicts = {}
-    normalized_by_id = {}
+    duplicates = []
+    whitespace = []
+    destinations = {}
 
-    for k, entries in merged_by_id.items():
-        buckets = {}
-        for e in entries:
-            st = e["startEpisode"]
-            buckets.setdefault(st, []).append(e)
+    def reject(key, reason):
+        conflicts.setdefault(key, []).append(reason)
 
-        deduped_list = []
-        key_conflicts = []
-        for st, group in buckets.items():
-            seen_sigs = {}
-            distinct = []
-            for e in group:
-                sig = (_canonical_slug_identity(e["saltId"]), e["season"], e["episodeOffset"])
-                if sig not in seen_sigs:
-                    seen_sigs[sig] = e
-                    distinct.append(e)
-                else:
-                    # Prefer ASCII/clean slug variant if percent-encoding matches
-                    prev = seen_sigs[sig]
-                    if "%" in prev["saltId"] and "%" not in e["saltId"]:
-                        idx = distinct.index(prev)
-                        distinct[idx] = e
-                        seen_sigs[sig] = e
-            if len(distinct) > 1:
-                key_conflicts.append({"startEpisode": st, "candidates": distinct})
-            deduped_list.extend(distinct)
+    for key, rows in raw_pairs:
+        if not isinstance(key, str):
+            reject(str(key), "invalid key type")
+            continue
+        if key != key.strip():
+            whitespace.append(key)
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", key):
+            reject(key, "invalid AniList ID")
+            continue
+        if key in by_id:
+            duplicates.append(key)
+            reject(key, "duplicate key")
+            continue
+        by_id[key] = []
+        if not isinstance(rows, list) or not rows:
+            reject(key, "missing ranges")
+            continue
+        identity = None
+        for row in rows:
+            if not isinstance(row, dict) or set(row) != {
+                "saltId", "season", "startEpisode", "endEpisode", "episodeOffset"
+            }:
+                reject(key, "malformed or implicit range")
+                continue
+            slug = row["saltId"]
+            season = row["season"]
+            start, end, offset = row["startEpisode"], row["endEpisode"], row["episodeOffset"]
+            if (not isinstance(slug, str) or not re.fullmatch(r"(?:[\w.-]|%[0-9a-fA-F]{2})+", slug)
+                    or not re.fullmatch(r"[\w.\-【】½’×♀☆]+", unquote(slug)) or unquote(slug) in (".", "..")
+                    or any(type(n) is not int for n in (start, end, offset))
+                    or not 1 <= start <= end or start + offset < 1
+                    or (season is not None and (type(season) is not int or season < 1))
+                    or (season is None and (start, end, offset) != (1, 1, 0))):
+                reject(key, "invalid slug, season or episode bounds")
+                continue
+            canonical = _canonical_slug_identity(slug)
+            if identity is not None and identity != canonical:
+                reject(key, "conflicting series across ranges")
+            identity = canonical
+            if any(start <= prev["endEpisode"] and prev["startEpisode"] <= end for prev in by_id[key]):
+                reject(key, "duplicate or overlapping episode range")
+            by_id[key].append(row)
 
-        if key_conflicts:
-            conflicts[k] = key_conflicts
-        normalized_by_id[k] = deduped_list
+        if evidence is not None:
+            record = evidence.get(key)
+            if not isinstance(record, dict) or record.get("type") != "ANIME" or record.get("format") not in (
+                "TV", "TV_SHORT", "MOVIE", "SPECIAL", "ONA", "OVA"
+            ):
+                reject(key, "unknown or non-anime ID")
+            else:
+                spans = [[r["season"], r["startEpisode"], r["endEpisode"], r["episodeOffset"]]
+                         for r in by_id[key]]
+                if (not isinstance(record.get("title"), str) or not record["title"]
+                        or type(record.get("year")) is not int or record["year"] < 1
+                        or type(record.get("episodes")) is not int or record["episodes"] < 1
+                        or any(r["saltId"] != record.get("slug") for r in by_id[key])
+                        or spans != record.get("ranges")
+                        or any(r["endEpisode"] > record["episodes"] for r in by_id[key])):
+                    reject(key, "unverified title, edition, season or range")
+
+    for key, rows in by_id.items():
+        if key in conflicts:
+            continue
+        for row in rows:
+            dest = (_canonical_slug_identity(row["saltId"]), row["season"])
+            start = row["startEpisode"] + row["episodeOffset"]
+            end = row["endEpisode"] + row["episodeOffset"]
+            for left, right, other in destinations.setdefault(dest, []):
+                if left <= end and start <= right:
+                    reject(key, f"provider range overlaps {other}")
+                    reject(other, f"provider range overlaps {key}")
+            destinations[dest].append((start, end, key))
 
     return {
-        "by_id": normalized_by_id,
-        "conflicts": conflicts,
-        "whitespace_keys": whitespace_keys,
-        "duplicate_keys": duplicate_keys,
+        "by_id": {k: v for k, v in by_id.items() if k not in conflicts},
+        "conflicts": conflicts, "whitespace_keys": whitespace, "duplicate_keys": duplicates,
+        "evidence": evidence or {},
     }
 
 
 def _json_pairs_hook(pairs):
-    # Entry dicts carry 'saltId'; top-level mapping maps AniList keys -> arrays/dicts.
-    if pairs and "saltId" in {p[0] for p in pairs}:
-        return dict(pairs)
-    return ("__ROOT_PAIRS__", pairs)
+    fields = dict(pairs)
+    if "saltId" in fields:
+        return fields if len(fields) == len(pairs) else None
+    return pairs
 
 
 def load_mapping_index(mapping_path=MAPPING_PATH):
@@ -168,116 +348,50 @@ def load_mapping_index(mapping_path=MAPPING_PATH):
     with _MAPPING_LOCK:
         if _MAPPING_INDEX is not None and mapping_path == MAPPING_PATH:
             return _MAPPING_INDEX
-        if not Path(mapping_path).is_file():
-            idx = normalize_mapping_index([])
-        else:
-            raw_text = Path(mapping_path).read_text(encoding="utf-8")
-            parsed = json.loads(raw_text, object_pairs_hook=_json_pairs_hook)
-            pairs = parsed[1] if isinstance(parsed, tuple) and parsed[0] == "__ROOT_PAIRS__" else list(parsed.items())
-            idx = normalize_mapping_index(pairs)
+        evidence = json.loads((BASE_DIR / "mapping-evidence.json").read_text(encoding="utf8"))
+        pairs = json.loads(Path(mapping_path).read_text(encoding="utf8"), object_pairs_hook=_json_pairs_hook)
+        index = normalize_mapping_index(pairs, evidence)
         if mapping_path == MAPPING_PATH:
-            _MAPPING_INDEX = idx
-        return idx
+            _MAPPING_INDEX = index
+        return index
 
 
-def _score_candidate_against_titles(candidate, title="", romaji=""):
-    slug_tokens = set(_normalize_slug_tokens(candidate.get("saltId")))
-    if not slug_tokens:
-        return 0.0
-    title_tokens_list = []
-    if title:
-        title_tokens_list.append(set(_normalize_slug_tokens(title)))
-    if romaji:
-        title_tokens_list.append(set(_normalize_slug_tokens(romaji)))
-
-    best = 0.0
-    for t_tokens in title_tokens_list:
-        if not t_tokens:
-            continue
-        overlap = len(slug_tokens & t_tokens)
-        if overlap == 0:
-            continue
-        # Dice similarity favors specific exact title slug match
-        score = (2.0 * overlap) / (len(slug_tokens) + len(t_tokens))
-        if score > best:
-            best = score
-    return best
+def salt_catalog():
+    global _SALT_CATALOG
+    seed = load_mapping_index()
+    with _MAPPING_LOCK:
+        if _SALT_CATALOG is None:
+            _SALT_CATALOG = animesalt.Catalog(seed, normalize_mapping_index)
+        return _SALT_CATALOG
 
 
-def pick_animesalt_mapping(index, anilist_id, episode=1, title="", romaji="", anime_format=""):
-    """
-    Resolves exact mapping for (anilist_id, episode) without substituting unrelated seasons/episodes.
-    Returns (mapping_dict, None) on success or (None, (http_status, error_code, error_message)) on failure.
-    """
-    key = str(int(anilist_id)).strip()
-    entries = index.get("by_id", {}).get(key)
+def pick_animesalt_mapping(index, anilist_id, episode=1, title="", romaji="", anime_format="", year=None):
+    key = str(anilist_id)
+    if key in index["conflicts"]:
+        return None, (409, "CONFLICTING_MAPPING", "Ambiguous AnimeSalt season mapping.")
+    entries = index["by_id"].get(key)
     if not entries:
-        return None, (
-            404,
-            "MISSING_MAPPING",
-            "No verified AnimeSalt mapping exists for this anime.",
-        )
-
-    eligible = [e for e in entries if episode >= e["startEpisode"]]
-    if not eligible:
-        return None, (
-            404,
-            "MISSING_EPISODE_MAPPING",
-            f"Episode {episode} is outside the verified AnimeSalt mapping range for this season.",
-        )
-
-    max_start = max(e["startEpisode"] for e in eligible)
-    candidates = [e for e in eligible if e["startEpisode"] == max_start]
-
-    if len(candidates) == 1:
-        picked = candidates[0]
-    else:
-        scored = [
-            (cand, _score_candidate_against_titles(cand, title, romaji))
-            for cand in candidates
-        ]
-        scored.sort(key=lambda x: x[1], reverse=True)
-        top_cand, top_score = scored[0]
-        second_score = scored[1][1]
-        if top_score >= 0.45 and top_score > second_score + 0.05:
-            picked = top_cand
-        else:
-            return None, (
-                409,
-                "CONFLICTING_MAPPING",
-                "Conflicting AnimeSalt mappings exist for this AniList ID.",
-            )
-
-    start_ep = picked["startEpisode"]
-    if picked["episodeOffset"] is not None:
-        mapped_ep = episode + int(picked["episodeOffset"])
-    else:
-        mapped_ep = episode - start_ep + 1
-
-    if mapped_ep < 1:
-        return None, (
-            404,
-            "MISSING_EPISODE_MAPPING",
-            "Computed episode number is invalid for this AnimeSalt season mapping.",
-        )
-
-    season_raw = picked.get("season")
-    is_movie = (season_raw is None or season_raw == 0)
-    season = None if is_movie else int(season_raw)
-
-    # Note: Even if an anime format is MOVIE, honor numeric TV season when explicitly mapped as >= 1,
-    # otherwise encode movie path for null/0 season entries.
-    if str(anime_format or "").upper() == "MOVIE" and season is None:
-        is_movie = True
-
-    return {
-        "anilistId": int(anilist_id),
-        "episode": int(episode),
-        "saltId": picked["saltId"],
-        "season": season,
-        "mappedEpisode": int(mapped_ep),
-        "isMovie": is_movie,
-    }, None
+        return None, (404, "MISSING_MAPPING", "No verified AnimeSalt mapping exists for this anime.")
+    record = index.get("evidence", {}).get(key)
+    if record:
+        def normalize(text):
+            return re.sub(r"[\W_]", "", text.casefold())
+        aliases = {normalize(t) for t in (record["title"], record.get("romaji", "")) if t}
+        if ((year and str(year) != str(record["year"]))
+                or (anime_format and anime_format.upper() != record["format"])
+                or ((title or romaji) and not aliases.intersection(map(normalize, (title, romaji))))):
+            return None, (409, "MISMATCHED_IDENTITY", "AnimeSalt title or edition mismatch.")
+    number = episode_number(episode)
+    if number and number % 1 == 0:
+        episode = int(number)
+        for row in entries:
+            if row["startEpisode"] <= episode <= row["endEpisode"]:
+                return {
+                    "anilistId": int(key), "episode": episode, "saltId": row["saltId"],
+                    "season": row["season"], "mappedEpisode": episode + row["episodeOffset"],
+                    "isMovie": row["season"] is None,
+                }, None
+    return None, (404, "MISSING_EPISODE_MAPPING", "Episode outside the verified AnimeSalt range.")
 
 
 def _encode_slug_path(salt_id):
@@ -289,10 +403,10 @@ def _encode_slug_path(salt_id):
 
 
 def is_authorized_ravok_url(raw_url):
-    if not raw_url or not isinstance(raw_url, str):
+    if not isinstance(raw_url, str):
         return None
     u = raw_url.strip()
-    if not u or u.lower() == "about:blank":
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in u) or "\\" in u:
         return None
     if u.startswith("//"):
         u = "https:" + u
@@ -300,57 +414,80 @@ def is_authorized_ravok_url(raw_url):
         parsed = urlparse(u)
     except ValueError:
         return None
-    if parsed.scheme not in ("https", "http"):
+    if (parsed.scheme not in ("https", "http") or parsed.netloc.lower() != "ravok.buzz"
+            or not re.fullmatch(r"/video/[A-Za-z0-9_-]+/?", parsed.path)
+            or parsed.params or parsed.fragment):
         return None
-    host = (parsed.hostname or "").lower()
-    if not RAVOK_HOST_RE.match(host):
-        return None
-    if "/video/" not in parsed.path or len(parsed.path.strip("/").split("/")) < 2:
-        return None
-    normalized = parsed._replace(scheme="https").geturl()
-    return normalized
+    return parsed._replace(scheme="https", netloc="ravok.buzz").geturl()
 
 
-def _extract_attr_src(tag_html):
-    m = DATA_SRC_RE.search(tag_html)
-    if m and m.group(1).strip().lower() != "about:blank":
-        return m.group(1).strip()
-    m = SRC_RE.search(tag_html)
-    if m and m.group(1).strip().lower() != "about:blank":
-        return m.group(1).strip()
-    return None
+class _EmbedParser(HTMLParser):
+    """Inspect existing iframe declarations; ignore comments and script text."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.divs = []
+        self.preferred = set()
+        self.other = set()
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "div":
+            self.divs.append(fields.get("id") in ("option-0", "options-0", "opt-0"))
+        if tag != "iframe" or len(fields) != len(attrs):
+            return
+        # Preserve the provider's existing data-src preference. Never accept a
+        # src lookalike attribute or choose between ambiguous candidate URLs.
+        candidate = fields.get("data-src")
+        if not candidate or candidate.strip().lower() == "about:blank":
+            candidate = fields.get("src")
+        url = is_authorized_ravok_url(candidate)
+        if url:
+            (self.preferred if any(self.divs) else self.other).add(url)
+
+    def handle_endtag(self, tag):
+        if tag == "div" and self.divs:
+            self.divs.pop()
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
 
 
 def extract_ravok_embed_from_html(html):
-    """Extracts the provider-assigned Ravok iframe URL without touching direct video streams."""
-    if not html:
+    if not isinstance(html, str) or not html:
         return None
-
-    # 1. Inspect #options-0 / #opt-0 block first
-    m_opt0 = OPT0_RE.search(html)
-    if m_opt0:
-        for ifr in IFRAME_RE.finditer(m_opt0.group(1)):
-            candidate = _extract_attr_src(ifr.group(0))
-            auth_url = is_authorized_ravok_url(candidate)
-            if auth_url:
-                return auth_url
-
-    # 2. Scan all iframes in episode page for authorized Ravok embed URL
-    for ifr in IFRAME_RE.finditer(html):
-        candidate = _extract_attr_src(ifr.group(0))
-        auth_url = is_authorized_ravok_url(candidate)
-        if auth_url:
-            return auth_url
-
-    return None
+    parser = _EmbedParser()
+    parser.feed(html)
+    parser.close()
+    candidates = parser.preferred or parser.other
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
-def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_format="", fetcher=None, index=None):
+def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_format="", fetcher=None, index=None, year=None):
     """
     Validates, maps, checks TTL cache, and fetches the authorized Ravok embed URL for an episode.
     Returns (status_code, payload_dict).
     """
+    try:
+        anilist_id = anikoto.positive(anilist_id)
+        number = episode_number(episode)
+        if not number or number % 1:
+            raise ValueError
+        episode = int(number)
+        if not all(isinstance(v, str) for v in (title, romaji, anime_format)):
+            raise ValueError
+    except (ValueError, TypeError):
+        return 400, {"success": False, "errorCode": "INVALID_REQUEST", "error": "Invalid anime ID or episode."}
     mapping_index = index if index is not None else load_mapping_index()
+    key = str(anilist_id)
+    discovered = index is None and key not in mapping_index["by_id"] and key not in mapping_index["conflicts"]
+    if discovered:
+        if anilist_id in _NON_ANIME:
+            return 400, {"success": False, "errorCode": "INVALID_REQUEST", "error": "Expected an anime entry."}
+        try:
+            mapping_index = salt_catalog().lookup(anilist_id)
+        except animesalt.Failure as exc:
+            return exc.status, {"success": False, "errorCode": exc.code, "error": str(exc)}
     mapped, err = pick_animesalt_mapping(
         mapping_index,
         anilist_id=anilist_id,
@@ -358,11 +495,48 @@ def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_
         title=title,
         romaji=romaji,
         anime_format=anime_format,
+        year=year,
     )
     if err:
         status, code, msg = err
         return status, {"success": False, "errorCode": code, "error": msg}
 
+    if discovered:
+        return _authorized_salt_embed(mapped)
+    with _FETCH_LOCKS[hash((anilist_id, episode)) % len(_FETCH_LOCKS)]:
+        return _resolve_salt_embed(mapped, fetcher)
+
+
+def _authorized_salt_embed(mapped):
+    """Discovered pages establish identity only. Never derive new playback URLs from them."""
+    manifest = os.getenv("ANIMESALT_AUTHORIZED_EMBEDS")
+    missing = {"success": False, "errorCode": "EMBED_NOT_AUTHORIZED", "mapping": mapped,
+               "error": "Season identified. No authorized AnimeSalt player for this episode."}
+    if not manifest:
+        return 404, missing
+    try:
+        data = json.loads(Path(manifest).read_text(encoding="utf8"))
+        if type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["entries"], list):
+            raise ValueError
+        entries = [entry for entry in data["entries"]
+                   if animesalt.digest(entry["mapping"]) == animesalt.digest(mapped)]
+        if not entries:
+            return 404, missing
+        if len(entries) != 1:
+            return 409, {**missing, "errorCode": "CONFLICTING_MAPPING", "error": "Ambiguous AnimeSalt embeds."}
+        row = entries[0]
+        url = is_authorized_ravok_url(row["embedUrl"])
+        if not url or url != row["embedUrl"] or not isinstance(row["source"], str) or not row["source"].strip():
+            raise ValueError
+        if type(row["expires"]) is not int or row["expires"] <= time.time():
+            return 404, missing
+    except (ValueError, OSError, KeyError, TypeError):
+        return 503, {**missing, "errorCode": "BACKEND_UNAVAILABLE", "error": "Invalid AnimeSalt embed manifest."}
+    return 200, {"success": True, "provider": "animesalt", "mapping": mapped, "cached": False,
+                 "embedUrl": url, "embedOrigin": "https://ravok.buzz", "noStore": True}
+
+
+def _resolve_salt_embed(mapped, fetcher):
     cache_key = (
         f"{mapped['anilistId']}:{mapped['episode']}:{mapped['saltId']}:"
         f"{mapped['season']}:{mapped['mappedEpisode']}:{mapped['isMovie']}"
@@ -377,23 +551,21 @@ def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_
     if mapped["isMovie"]:
         candidate_urls = [
             f"{ANIMESALT_BASE}/movies/{encoded_salt}/",
-            f"{ANIMESALT_BASE}/anime/{encoded_salt}/",
         ]
     else:
         slug = f"{encoded_salt}-{mapped['season']}x{mapped['mappedEpisode']}"
         candidate_urls = [f"{ANIMESALT_BASE}/episode/{slug}/"]
 
     def default_fetch(url):
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Referer": f"{ANIMESALT_BASE}/",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
+        result = subprocess.run(
+            ["curl", "-q", "--silent", "--show-error", "--max-time", str(UPSTREAM_TIMEOUT_SECONDS),
+             "--write-out", "%{http_code}", url],
+            capture_output=True, timeout=UPSTREAM_TIMEOUT_SECONDS + 1,
         )
-        with urllib.request.urlopen(req, timeout=UPSTREAM_TIMEOUT_SECONDS) as resp:
-            return resp.status, resp.read().decode("utf-8", "ignore")
+        if result.returncode == 28:
+            raise TimeoutError
+        result.check_returncode()
+        return int(result.stdout[-3:]), result.stdout[:-3].decode("utf-8", "replace")
 
     do_fetch = fetcher or default_fetch
     saw_timeout = False
@@ -407,7 +579,9 @@ def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_
                 continue
             saw_upstream_error = True
             continue
-        except (TimeoutError, socket.timeout):
+        except FileNotFoundError:
+            return 503, {"success": False, "errorCode": "BACKEND_UNAVAILABLE", "error": "The AnimeSalt resolver requires curl on the server."}
+        except (TimeoutError, subprocess.TimeoutExpired):
             saw_timeout = True
             continue
         except urllib.error.URLError as ue:
@@ -416,12 +590,12 @@ def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_
             else:
                 saw_upstream_error = True
             continue
-        except Exception:
+        except (OSError, ValueError, TypeError, IndexError, subprocess.CalledProcessError):
             saw_upstream_error = True
             continue
 
-        if status_code != 200 or not html or len(html) < 200:
-            if status_code and status_code >= 500:
+        if status_code != 200 or not isinstance(html, str) or not html:
+            if status_code != 404:
                 saw_upstream_error = True
             continue
 
@@ -468,6 +642,7 @@ def resolve_animesalt_episode(anilist_id, episode=1, title="", romaji="", anime_
 def clear_cache():
     with _CACHE_LOCK:
         _EMBED_CACHE.clear()
+        _ANIKOTO_CACHE.clear()
 
 
 class MadMaxRequestHandler(http.server.SimpleHTTPRequestHandler):
@@ -494,33 +669,57 @@ class MadMaxRequestHandler(http.server.SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def do_GET(self):
-        parsed = urlparse(self.path)
-        if parsed.path == "/api/animesalt/resolve":
-            self._handle_animesalt_resolve(parsed)
-            return
+    @staticmethod
+    def public_path(path):
+        clean = unquote(path)
+        if clean == "/":
+            return True
+        if clean.startswith("/assets/"):
+            return clean[len("/assets/"):] in PUBLIC_ASSETS
+        return clean.startswith("/") and clean[1:] in PUBLIC_FILES
 
-        # Restrict hidden/internal server files from static exposure
-        clean_path = unquote(parsed.path or "/")
-        base_name = os.path.basename(clean_path.rstrip("/"))
-        if clean_path.startswith("/.") or base_name in ("server.py",):
+    def do_HEAD(self):
+        if not self.public_path(urlparse(self.path).path):
             self.send_error(403, "Forbidden")
             return
+        super().do_HEAD()
 
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path in ("/api/anikoto/resolve", "/api/animesalt/resolve"):
+            try:
+                params = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=12)
+                if any(len(values) != 1 for values in params.values()):
+                    raise ValueError
+            except ValueError:
+                self._send_json(400, {"success": False, "errorCode": "INVALID_REQUEST", "error": "Invalid or repeated request parameters."})
+                return
+            if parsed.path == "/api/anikoto/resolve":
+                status, payload = resolve_anikoto_episode(
+                    params.get("anilistId", [""])[0], params.get("episode", [""])[0],
+                    params.get("audio", [""])[0], params.get("malId", [""])[0],
+                )
+                self._send_json(status, payload)
+            else:
+                self._handle_animesalt_resolve(params)
+            return
+
+        if not self.public_path(parsed.path):
+            self.send_error(403, "Forbidden")
+            return
         try:
             super().do_GET()
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _handle_animesalt_resolve(self, parsed):
-        qs = parse_qs(parsed.query, keep_blank_values=False)
+    def _handle_animesalt_resolve(self, qs):
         raw_id = (qs.get("anilistId") or [""])[0].strip()
-        raw_ep = (qs.get("episode") or ["1"])[0].strip()
+        raw_ep = (qs.get("episode") or [""])[0].strip()
         title = (qs.get("title") or [""])[0][:200]
         romaji = (qs.get("romaji") or [""])[0][:200]
         anime_format = (qs.get("format") or [""])[0][:24]
 
-        if not raw_id.isdigit() or int(raw_id) <= 0:
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", raw_id):
             self._send_json(
                 400,
                 {
@@ -531,7 +730,7 @@ class MadMaxRequestHandler(http.server.SimpleHTTPRequestHandler):
             )
             return
 
-        if not raw_ep.isdigit() or int(raw_ep) <= 0:
+        if not re.fullmatch(r"[1-9][0-9]{0,9}(?:\.0{1,16})?", raw_ep):
             self._send_json(
                 400,
                 {
@@ -544,12 +743,13 @@ class MadMaxRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         status, payload = resolve_animesalt_episode(
             anilist_id=int(raw_id),
-            episode=int(raw_ep),
+            episode=int(Decimal(raw_ep)),
             title=title,
             romaji=romaji,
             anime_format=anime_format,
+            year=(qs.get("year") or [None])[0],
         )
-        self._send_json(status, payload, max_age=300 if status == 200 else 0)
+        self._send_json(status, payload, max_age=300 if status == 200 and not payload.get("noStore") else 0)
 
 
 class ThreadingMadMaxServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
@@ -564,6 +764,8 @@ def main():
     args = parser.parse_args()
 
     load_mapping_index()
+    salt_catalog().start()
+    anikoto.start()
     server = ThreadingMadMaxServer((args.host, args.port), MadMaxRequestHandler)
     print(f"Open http://localhost:{args.port} in your browser (Ctrl+C to stop)", flush=True)
     try:

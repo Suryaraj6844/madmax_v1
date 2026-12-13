@@ -308,6 +308,7 @@
           <div id="serverSelectorCard" class="watch-servers-card">
             <div class="server-card-head">
               <div class="audio-switcher" role="group" aria-label="Audio track selection">
+                <button id="audioAutoBtn" class="audio-pill hidden" type="button" data-audio="auto" aria-pressed="false" title="Automatically choose an available Anikoto player for each episode">AUTO</button>
                 <button id="audioSubBtn" class="audio-pill active" type="button" data-audio="sub">SUB</button>
                 <button id="audioDubBtn" class="audio-pill" type="button" data-audio="dub">DUB</button>
                 <button id="zokoHsubBtn" class="hsub-pill hidden" type="button" title="Toggle Hard-subbed track on ZokoAnime">HSUB</button>
@@ -481,6 +482,18 @@
 
         <div class="pref-row">
           <div>
+            <label for="prefAnikotoAudio"><strong>Anikoto Audio</strong></label>
+            <p class="pref-desc">Default for new titles on Anikoto</p>
+          </div>
+          <select id="prefAnikotoAudio" class="pref-select">
+            <option value="auto">AUTO</option>
+            <option value="sub">SUB</option>
+            <option value="dub">DUB</option>
+          </select>
+        </div>
+
+        <div class="pref-row">
+          <div>
             <strong>Preferred Server</strong>
             <p class="pref-desc">Default server used when opening the player</p>
           </div>
@@ -489,6 +502,7 @@
             <option value="megaplay">MegaPlay</option>
             <option value="yenime">Yenime (Multi Audio)</option>
             <option value="animesalt">AnimeSalt (Multi Audio)</option>
+            <option value="anikoto">Anikoto (Multi Audio)</option>
           </select>
         </div>
 
