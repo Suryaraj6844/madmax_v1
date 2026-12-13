@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +19,7 @@ from datetime import date, datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlparse
 
 BASE = "https://animesalt.cx"
 SITEMAP = BASE + "/sitemap_index.xml"
@@ -56,6 +58,115 @@ def valid_slug(slug):
             and re.fullmatch(r"[\w.\-【】½’×♀☆]+", unquote(slug)))
 
 
+_LOGGER = logging.getLogger("madmax.animesalt")
+if not _LOGGER.handlers:
+    _handler = logging.StreamHandler(sys.stderr)
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+    _LOGGER.addHandler(_handler)
+    _LOGGER.setLevel(logging.INFO)
+    _LOGGER.propagate = False
+
+_TLS_CURL_CODES = frozenset({35, 51, 53, 54, 58, 59, 60, 66, 77, 80, 82, 83, 90, 91, 96})
+_TRANSPORT_CURL_CODES = frozenset({16, 18, 52, 55, 56, 92})
+_LOGGED_HEADERS = ("server", "cf-mitigated", "cf-ray", "retry-after", "content-type")
+
+
+def _clean_log_text(value, *, limit=160):
+    """Strip control characters and bound length for safe single-line logging."""
+    if isinstance(value, (bytes, bytearray)):
+        value = bytes(value).decode("utf-8", "replace")
+    elif not isinstance(value, str):
+        return ""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", value).strip()[:limit]
+
+
+def _safe_url_for_log(url):
+    """Retain scheme, host and path only; drop any query or fragment."""
+    text = _clean_log_text(url, limit=200)
+    try:
+        parsed = urlparse(text)
+        if parsed.scheme and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"[:160]
+    except ValueError:
+        pass
+    return text[:160]
+
+
+def classify_curl_error(returncode):
+    """Map curl exit codes to DNS, connect, TLS, timeout, transport or generic curl categories."""
+    if returncode == 28:
+        return "timeout"
+    if returncode in (5, 6):
+        return "dns"
+    if returncode == 7:
+        return "connect"
+    if returncode in _TLS_CURL_CODES:
+        return "tls"
+    if returncode in _TRANSPORT_CURL_CODES:
+        return "transport"
+    return "curl_error"
+
+
+def split_http_response(raw):
+    """Split curl --dump-header output into status code, final headers and body bytes."""
+    if not isinstance(raw, (bytes, bytearray)):
+        raise ValueError("Invalid HTTP response buffer")
+    data = bytes(raw)
+    sep = b"\r\n\r\n" if b"\r\n\r\n" in data else b"\n\n"
+    headers, found, body = data.partition(sep)
+    while found and body.startswith(b"HTTP/"):
+        sep = b"\r\n\r\n" if b"\r\n\r\n" in body else b"\n\n"
+        headers, found, body = body.partition(sep)
+    if not found:
+        raise ValueError("Missing HTTP header terminator")
+    parts = headers.split(None, 2)
+    if len(parts) < 2 or not parts[1].isascii() or not parts[1].isdigit():
+        raise ValueError("Malformed HTTP status line")
+    status = int(parts[1])
+    if not 100 <= status <= 599:
+        raise ValueError("Out-of-range HTTP status")
+    return status, headers, body
+
+
+def header_summary(headers):
+    """Extract an allowlist of sanitized diagnostic HTTP response headers."""
+    if not isinstance(headers, (bytes, bytearray)):
+        return {}
+    fields = {}
+    for line in bytes(headers).decode("latin1").splitlines()[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            fields[name.strip().lower()] = value.strip()
+    summary = {}
+    for name in _LOGGED_HEADERS:
+        val = _clean_log_text(fields.get(name, ""), limit=80)
+        if val:
+            summary[name.replace("-", "_")] = val
+    if "location" in fields:
+        loc = _safe_url_for_log(fields["location"])
+        if loc:
+            summary["location"] = loc
+    return summary
+
+
+def log_upstream_failure(*, stage, category, url="", **fields):
+    """Emit one sanitized diagnostic warning for an AnimeSalt upstream failure."""
+    ordered = [f"stage={_clean_log_text(stage, limit=32)}", f"category={_clean_log_text(category, limit=32)}"]
+    if url:
+        ordered.append(f"url={_safe_url_for_log(url)}")
+    for name, value in fields.items():
+        if value is None or value == "" or value == b"":
+            continue
+        if isinstance(value, int) and not isinstance(value, bool):
+            text = str(value)
+        else:
+            raw = value if isinstance(value, (bytes, bytearray, str)) else str(value)
+            text = _clean_log_text(raw, limit=200)
+        if text:
+            ordered.append(f"{name}={text}")
+    _LOGGER.warning("AnimeSalt upstream failure %s", " ".join(ordered))
+
+
 class PublicMetadata:
     """Only the advertised sitemap, public catalog entries and AniList anime metadata."""
     def __init__(self):
@@ -79,15 +190,32 @@ class PublicMetadata:
                 "4000000", "--dump-header", "-", "--user-agent", "MadMaxCatalog/1.0"]
         if query:
             args += ["-H", "Content-Type: application/json", "--data", json.dumps(query)]
-        result = subprocess.run([*args, url], timeout=4, capture_output=True)
-        if result.returncode == 28:
-            raise Failure("PROVIDER_TIMEOUT", "Catalog metadata request timed out.", 504)
-        result.check_returncode()
-        headers, _, body = result.stdout.partition(b"\r\n\r\n")
-        while body.startswith(b"HTTP/"):
-            headers, _, body = body.partition(b"\r\n\r\n")
-        status = int(headers.split()[1])
+        try:
+            result = subprocess.run([*args, url], timeout=4, capture_output=True)
+            if result.returncode == 28:
+                log_upstream_failure(stage="catalog", category="timeout", url=url, curl_rc=28, stderr=result.stderr)
+                raise Failure("PROVIDER_TIMEOUT", "Catalog metadata request timed out.", 504)
+            result.check_returncode()
+        except FileNotFoundError:
+            log_upstream_failure(stage="catalog", category="missing_dependency", url=url, dep="curl")
+            raise
+        except subprocess.TimeoutExpired as exc:
+            log_upstream_failure(stage="catalog", category="timeout", url=url, stderr=getattr(exc, "stderr", b""))
+            raise
+        except subprocess.CalledProcessError as exc:
+            log_upstream_failure(
+                stage="catalog",
+                category=classify_curl_error(exc.returncode),
+                url=url,
+                curl_rc=exc.returncode,
+                stderr=exc.stderr,
+            )
+            raise
+        status, headers, body = split_http_response(result.stdout)
+        meta = header_summary(headers)
         if status in (403, 429, 503):
+            log_upstream_failure(stage="catalog", category="http_status", url=url, http_status=status, curl_rc=0,
+                                 body_len=len(body), **meta)
             retry = re.search(rb"(?im)^retry-after:\s*([^\r\n]+)", headers)
             wait = 3600 if status == 403 else 120
             if retry:
@@ -101,6 +229,8 @@ class PublicMetadata:
                 self.resume[origin] = max(self.resume.get(origin, 0), time.monotonic() + wait)
             raise Failure("CATALOG_RATE_LIMITED", "Metadata access paused by provider.", 503)
         if status != 200:
+            log_upstream_failure(stage="catalog", category="http_status", url=url, http_status=status, curl_rc=0,
+                                 body_len=len(body), **meta)
             raise Failure("CATALOG_UNAVAILABLE", "Catalog metadata unavailable.", 503)
         return body.decode("utf-8")
 
@@ -384,6 +514,13 @@ class Catalog:
                         self.refresh()
                     except (Failure, OSError, subprocess.SubprocessError, ValueError, ET.ParseError) as exc:
                         self.last_error = str(exc)
+                        if not isinstance(exc, (Failure, subprocess.SubprocessError)):
+                            log_upstream_failure(
+                                stage="catalog_sync",
+                                category="parse_error" if isinstance(exc, (ValueError, ET.ParseError)) else "os_error",
+                                url=SITEMAP,
+                                err=type(exc).__name__,
+                            )
                 time.sleep(3600)
         threading.Thread(target=worker, daemon=True, name="animesalt-catalog").start()
 

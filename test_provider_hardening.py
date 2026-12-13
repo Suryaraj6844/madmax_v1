@@ -1,6 +1,8 @@
 """Offline regressions for the common server and reviewed AnimeSalt mapping contract."""
+import subprocess
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+import animesalt
 import server
 from offline_tests import setUpModule
 
@@ -73,3 +75,53 @@ class ProviderHardeningTests(unittest.TestCase):
         for path in ('/.git/config','/server.py','/anikoto-index.json','/fixtures/anikoto-audit-v2.json',
                      '/assets/../server.py','/assets/%2e%2e/server.py','/assets/','/providers.test.js','/test_provider_hardening.py'):
             self.assertFalse(public(path), path)
+
+    def test_animesalt_diagnostics_distinguish_failures_and_sanitize(self):
+        cases = [
+            ("dns", subprocess.CalledProcessError(6, ["curl"], stderr=b"curl: (6) Could not resolve host: animesalt.cx\n"),
+             None, (502, "PROVIDER_UPSTREAM_ERROR"), ("category=dns", "curl_rc=6", "Could not resolve host")),
+            ("tls", subprocess.CalledProcessError(60, ["curl"], stderr=b"curl: (60) SSL certificate problem\n"),
+             None, (502, "PROVIDER_UPSTREAM_ERROR"), ("category=tls", "curl_rc=60", "SSL certificate problem")),
+            ("timeout_rc28", subprocess.CompletedProcess([], 28, b"", b"curl: (28) Operation timed out\n"),
+             None, (504, "PROVIDER_TIMEOUT"), ("category=timeout", "curl_rc=28", "Operation timed out")),
+            ("timeout_expired", subprocess.TimeoutExpired(["curl"], 9, stderr=b"timed out\r\n"),
+             None, (504, "PROVIDER_TIMEOUT"), ("category=timeout", "err=TimeoutExpired")),
+            ("missing_curl", FileNotFoundError("No such file"),
+             None, (503, "BACKEND_UNAVAILABLE"), ("category=missing_dependency", "dep=curl")),
+            ("http_403_cloudflare",
+             subprocess.CompletedProcess(
+                 [], 0,
+                 b"HTTP/2 403\r\nserver: cloudflare\r\ncf-mitigated: challenge\r\ncf-ray: 12345abc-BOM\r\n"
+                 b"set-cookie: secret=nope\r\nlocation: https://animesalt.cx/blocked?token=secret#frag\r\n\r\n"
+                 b"<html>SECRET_HTML_BODY</html>",
+                 b""),
+             None, (502, "PROVIDER_UPSTREAM_ERROR"),
+             ("category=http_status", "http_status=403", "curl_rc=0", "server=cloudflare",
+              "cf_mitigated=challenge", "cf_ray=12345abc-BOM", "location=https://animesalt.cx/blocked")),
+        ]
+        for label, outcome, _, expected_resp, expected_tokens in cases:
+            with self.subTest(label=label):
+                server.clear_cache()
+                with patch("subprocess.run", side_effect=outcome if isinstance(outcome, BaseException) else None,
+                           return_value=None if isinstance(outcome, BaseException) else outcome):
+                    with self.assertLogs("madmax.animesalt", level="WARNING") as logs:
+                        status, payload = server.resolve_animesalt_episode(154587, 1)
+                self.assertEqual((status, payload["errorCode"]), expected_resp)
+                joined = "\n".join(logs.output)
+                self.assertEqual(len(logs.output), 1)
+                for token in expected_tokens:
+                    self.assertIn(token, joined)
+                for forbidden in ("SECRET_HTML_BODY", "set-cookie", "secret=nope", "token=secret", "#frag", "b'", "b\""):
+                    self.assertNotIn(forbidden, joined)
+
+    def test_animesalt_catalog_diagnostics_distinguish_http_and_curl_errors(self):
+        meta = animesalt.PublicMetadata()
+        with patch("subprocess.run", side_effect=subprocess.CalledProcessError(35, ["curl"], stderr=b"TLS handshake failed\n")):
+            with self.assertLogs("madmax.animesalt", level="WARNING") as logs:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    meta(animesalt.SITEMAP)
+        self.assertIn("stage=catalog", logs.output[0])
+        self.assertIn("category=tls", logs.output[0])
+        self.assertIn("curl_rc=35", logs.output[0])
+        self.assertIn("stderr=TLS handshake failed", logs.output[0])
+        self.assertNotIn("stderr=b'", logs.output[0])

@@ -559,42 +559,94 @@ def _resolve_salt_embed(mapped, fetcher):
     def default_fetch(url):
         result = subprocess.run(
             ["curl", "-q", "--silent", "--show-error", "--max-time", str(UPSTREAM_TIMEOUT_SECONDS),
-             "--write-out", "%{http_code}", url],
+             "--dump-header", "-", url],
             capture_output=True, timeout=UPSTREAM_TIMEOUT_SECONDS + 1,
         )
         if result.returncode == 28:
+            fetch_meta["logged"] = True
+            animesalt.log_upstream_failure(
+                stage="embed", category="timeout", url=url,
+                ani=mapped["anilistId"], ep=mapped["episode"],
+                curl_rc=28, stderr=result.stderr,
+            )
             raise TimeoutError
         result.check_returncode()
-        return int(result.stdout[-3:]), result.stdout[:-3].decode("utf-8", "replace")
+        status, headers, body = animesalt.split_http_response(result.stdout)
+        fetch_meta.update(animesalt.header_summary(headers))
+        fetch_meta["curl_rc"] = 0
+        fetch_meta["body_len"] = len(body)
+        return status, body.decode("utf-8", "replace")
 
     do_fetch = fetcher or default_fetch
     saw_timeout = False
     saw_upstream_error = False
 
     for page_url in candidate_urls:
+        fetch_meta = {}
         try:
             status_code, html = do_fetch(page_url)
         except urllib.error.HTTPError as he:
+            animesalt.log_upstream_failure(
+                stage="embed", category="http_status", url=page_url,
+                ani=mapped["anilistId"], ep=mapped["episode"], http_status=he.code,
+            )
             if he.code == 404:
                 continue
             saw_upstream_error = True
             continue
         except FileNotFoundError:
+            animesalt.log_upstream_failure(
+                stage="embed", category="missing_dependency", url=page_url,
+                ani=mapped["anilistId"], ep=mapped["episode"], dep="curl",
+            )
             return 503, {"success": False, "errorCode": "BACKEND_UNAVAILABLE", "error": "The AnimeSalt resolver requires curl on the server."}
-        except (TimeoutError, subprocess.TimeoutExpired):
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            if not fetch_meta.get("logged"):
+                animesalt.log_upstream_failure(
+                    stage="embed", category="timeout", url=page_url,
+                    ani=mapped["anilistId"], ep=mapped["episode"],
+                    err=type(exc).__name__, stderr=getattr(exc, "stderr", b""),
+                )
             saw_timeout = True
             continue
         except urllib.error.URLError as ue:
-            if isinstance(ue.reason, (TimeoutError, socket.timeout)):
+            is_timeout = isinstance(ue.reason, (TimeoutError, socket.timeout))
+            animesalt.log_upstream_failure(
+                stage="embed", category="timeout" if is_timeout else "transport", url=page_url,
+                ani=mapped["anilistId"], ep=mapped["episode"], err=type(ue.reason).__name__,
+            )
+            if is_timeout:
                 saw_timeout = True
             else:
                 saw_upstream_error = True
             continue
-        except (OSError, ValueError, TypeError, IndexError, subprocess.CalledProcessError):
+        except subprocess.CalledProcessError as exc:
+            animesalt.log_upstream_failure(
+                stage="embed", category=animesalt.classify_curl_error(exc.returncode), url=page_url,
+                ani=mapped["anilistId"], ep=mapped["episode"],
+                curl_rc=exc.returncode, stderr=exc.stderr,
+            )
+            saw_upstream_error = True
+            continue
+        except (OSError, ValueError, TypeError, IndexError) as exc:
+            animesalt.log_upstream_failure(
+                stage="embed",
+                category="parse_error" if isinstance(exc, (ValueError, TypeError, IndexError)) else "os_error",
+                url=page_url, ani=mapped["anilistId"], ep=mapped["episode"],
+                err=type(exc).__name__, detail=str(exc),
+            )
             saw_upstream_error = True
             continue
 
+        meta = {k: v for k, v in fetch_meta.items() if k != "logged"}
+        meta.setdefault("body_len", len(html) if isinstance(html, str) else 0)
         if status_code != 200 or not isinstance(html, str) or not html:
+            animesalt.log_upstream_failure(
+                stage="embed",
+                category="empty_body" if status_code == 200 else "http_status",
+                url=page_url, ani=mapped["anilistId"], ep=mapped["episode"],
+                http_status=status_code, **meta,
+            )
             if status_code != 404:
                 saw_upstream_error = True
             continue
@@ -616,6 +668,10 @@ def _resolve_salt_embed(mapped, fetcher):
                     _EMBED_CACHE.pop(oldest_k, None)
                 _EMBED_CACHE[cache_key] = {"at": time.time(), "payload": payload}
             return 200, payload
+        animesalt.log_upstream_failure(
+            stage="embed", category="missing_embed", url=page_url,
+            ani=mapped["anilistId"], ep=mapped["episode"], http_status=status_code, **meta,
+        )
 
     if saw_timeout:
         return 504, {
